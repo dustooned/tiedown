@@ -300,6 +300,10 @@ select.wide, .field select, .sw-grad select { width: 100%; padding: 5px 8px; bor
 .check-compare figure { margin: 0; min-width: 0; }
 .check-compare figcaption { color: var(--muted); margin-bottom: 4px; }
 .check-compare canvas { display: block; width: 100%; height: auto; background: #f4f2ee; border-radius: var(--radius-xs); }
+.light-review [hidden] { display: none; }
+.light-review .check-compare { width: min(100%, calc(var(--review-pair-width) + 10px)); margin-inline: auto; }
+.review-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; }
+.review-player { grid-template-columns: minmax(0, calc((100% - 10px) / 2)); justify-content: center; }
 .dialog > header { display: flex; align-items: center; justify-content: space-between; padding: 12px 14px 4px; }
 .dialog h2 { font-size: 16px; }
 .dialog-body { padding: 4px 14px 8px; }

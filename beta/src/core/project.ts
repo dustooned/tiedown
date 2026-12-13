@@ -51,6 +51,8 @@ export interface Light {
   on: boolean;
   /** How it mixes with the colour beneath. */
   blend: GlobalCompositeOperation;
+  /** Apply this pass to the raster ink as well as the flat paint. */
+  affectInk?: boolean;
   /** Lit side covers every painted part; the others are drawn shapes. */
   covers: boolean;
   /** Shown under "More lights". */
@@ -135,6 +137,8 @@ export interface Project {
   lights: Light[];
   shapes: Shape[];
   shadowSuggestions?: ShadowSuggestion[];
+  /** Signatures of lighting changes reviewed as intentional. */
+  dismissedLighting?: string[];
   /** Shot-wide ink colours linked to flat swatches. Part 0 is the default for all ink. */
   inkColors?: Record<number, string>;
   /** An independent viewing and color-sampling image, excluded from artwork exports. */

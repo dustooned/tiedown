@@ -4,6 +4,7 @@
  * TieDown can do.
  */
 import { fadeOutline, outlinePoints, pathBounds, posedLightPath, setTangent, traceLightPath, type LightPath, type Point } from '../core/lightpath';
+import type { PixelSpot } from '../core/pixel-check';
 import { moveCorner, setKey, supportsDirectionalEdge, type DirectionalEdge, type Gradient, type Key, type LightId, type Project, type Shape } from '../core/project';
 import { nearestInk } from '../core/snap';
 import { composeFrame, lineOf, makeCanvas, partView } from '../render/render';
@@ -236,15 +237,15 @@ export class Workspace {
     const app = this.app;
     const controls = app.mode !== 'light' || app.light.covers ? null : app.tool === 'pen' ? this.pointControls :
       app.tool === 'corners' && app.selected ? this.curveControls(app.selected) : null;
-    this.panel.replaceChildren(renderPanel(app, this.host, controls, (finding) => this.locatePixel(finding)));
+    this.panel.replaceChildren(renderPanel(app, this.host, controls, (finding, spot) => this.locatePixel(finding, spot)));
     this.panel.querySelectorAll('details').forEach((d, i) => { if (open[i]) d.open = true; });
     this.panel.scrollTop = scroll;
   }
 
   // ---- canvas
 
-  private locatePixel(finding: PixelFinding): void {
-    const spot = finding.spots[0];
+  private locatePixel(finding: PixelFinding, region?: PixelSpot): void {
+    const spot = region ?? finding.spots[0];
     if (!spot) return;
     this.app.stop();
     this.app.setFrame(finding.frame);
@@ -387,6 +388,7 @@ export class Workspace {
     const app = this.app, zoom = this.zoom;
     ctx.save();
     for (const finding of app.pixelScan?.findings ?? []) {
+      if (app.lightingDismissed(finding)) continue;
       if (finding.kind === 'paint' ? finding.drawing !== app.di : finding.exposure !== app.ei || app.view.unlit) continue;
       for (const spot of finding.spots) {
         const w = spot.width + 16 / zoom, h = spot.height + 16 / zoom;

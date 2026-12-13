@@ -6,7 +6,7 @@ import { areas, comparePartAreas } from '../core/check';
 import { detectDevice, type DeviceInfo } from '../core/device';
 import { HAND_PAINT, paintOwner, paintOwners, setPaintOwner } from '../core/fill-ownership';
 import { History } from '../core/history';
-import { lightingChanges, sampleLighting } from '../core/light-check';
+import { lightingChanges, sampleLighting, type LightChange } from '../core/light-check';
 import { outlinePoints, posedLightPath, type Point } from '../core/lightpath';
 import { hexRgb, pixelRgb } from '../core/paint';
 import { lightingSpill, paintSpecks, type PixelReport } from '../core/pixel-check';
@@ -33,14 +33,13 @@ export const MODE_TOOLS: Record<Mode, Tool[]> = {
 
 export interface View { onion: boolean; grey: boolean; partView: boolean; unlit: boolean }
 
-export interface PixelFinding extends PixelReport {
-  kind: 'paint' | 'light' | 'jump' | 'flicker';
+interface FindingLocation {
   drawing: number;
   exposure: number;
   frame: number;
-  part?: number;
-  shadow?: boolean;
 }
+export type LightingFinding = PixelReport & FindingLocation & LightChange & { shadow: boolean };
+export type PixelFinding = (PixelReport & FindingLocation & { kind: 'paint' | 'light' }) | LightingFinding;
 
 type Listener = (what: 'all' | 'frame' | 'canvas' | 'panel' | 'timeline') => void;
 interface RepeatState {
@@ -206,9 +205,9 @@ export class App {
     this.history.push({ label, undo: () => apply(false), redo: () => apply(true) });
   }
 
-  private touch(what: 'canvas' | 'all' | 'timeline' = 'canvas'): void {
+  private touch(what: 'canvas' | 'all' | 'timeline' = 'canvas', keepScan = false): void {
     const hadScan = this.pixelScan !== null;
-    this.pixelScan = null;
+    if (!keepScan) this.pixelScan = null;
     this.dirty = true;
     this.revision++;
     this.emit(what);
@@ -509,14 +508,32 @@ export class App {
         if (parts.size) samples.push(sampleLighting(parts, p.drawings[drawing]!.paint, paint, pixels, line));
       }
     }
-    for (const { kind, part, exposure, spot } of lightingChanges(samples)) {
+    for (const change of lightingChanges(samples)) {
+      const { part, exposure, spot } = change;
       const shadow = shapes.filter((shape) => shape.part === part || shape.part === 0).every((shape) => shape.light === 'shadow');
-      findings.push({ kind, part, shadow, exposure, drawing: p.exposures[exposure]!.drawing,
+      findings.push({ ...change, shadow, drawing: p.exposures[exposure]!.drawing,
         frame: starts[exposure]!, count: 1, spots: [spot] });
     }
     findings.sort((a, b) => a.frame - b.frame);
     this.pixelScan = { drawings: seen.size, findings };
     this.emit('panel');
+  }
+
+  lightingDismissed(finding: PixelFinding): boolean {
+    return 'signature' in finding && !!this.project?.dismissedLighting?.includes(finding.signature);
+  }
+
+  dismissLighting(finding: LightingFinding, dismissed: boolean): void {
+    const p = this.project;
+    if (!p || !this.pixelScan?.findings.includes(finding) || this.lightingDismissed(finding) === dismissed) return;
+    const previous = p.dismissedLighting ?? [];
+    const next = dismissed ? [...previous, finding.signature] : previous.filter((s) => s !== finding.signature);
+    const apply = (signatures: string[]) => {
+      p.dismissedLighting = signatures.length ? signatures : undefined;
+      this.touch('canvas', true);
+    };
+    apply(next);
+    this.history.push({ label: dismissed ? 'Dismiss lighting flag' : 'Restore lighting flag', undo: () => apply(previous), redo: () => apply(next) });
   }
 
   /** Drawings with no paint at all. */
@@ -606,11 +623,23 @@ export class App {
 
   get light() { return this.project!.lights.find((l) => l.id === this.lightId)!; }
 
-  editLight(id: LightId, change: Partial<{ color: string; strength: number; on: boolean }>): void {
+  editLight(id: LightId, change: Partial<{ color: string; strength: number; on: boolean; affectInk?: boolean }>): void {
     const l = this.project!.lights.find((q) => q.id === id);
     if (!l) return;
     Object.assign(l, change);
     this.touch();
+  }
+
+  setLightInk(id: LightId, on: boolean): void {
+    const light = this.project?.lights.find((l) => l.id === id);
+    if (!light || !!light.affectInk === on) return;
+    const previous = light.affectInk;
+    const apply = (value: boolean | undefined) => {
+      this.editLight(id, { affectInk: value });
+      this.emit('panel');
+    };
+    apply(on || undefined);
+    this.history.push({ label: 'Affect ink', undo: () => apply(previous), redo: () => apply(on || undefined) });
   }
 
   addShape(pts: [number, number][], tangents?: readonly Point[]): Shape | null {

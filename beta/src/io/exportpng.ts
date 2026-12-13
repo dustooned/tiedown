@@ -4,7 +4,7 @@
  */
 import { BlobWriter, BlobReader, TextReader, ZipWriter } from '@zip.js/zip.js';
 import { exposureAt, type Project } from '../core/project';
-import { colorLayer, composeFrame, inkLayer, lightLayer, makeCanvas } from '../render/render';
+import { colorLayer, composeFrame, lightLayer, litInkLayer, makeCanvas } from '../render/render';
 
 export interface ExportChoice { line: boolean; color: boolean; lights: Record<string, boolean>; combined: boolean }
 
@@ -19,6 +19,7 @@ export async function exportPngLayers(p: Project, choice: ExportChoice, onProgre
   const { line, color, combined } = choice;
   const only = Object.fromEntries(p.lights.map((l) => [l.id, choice.lights[l.id] !== false]));
   const lights = p.lights.filter((l) => l.on && only[l.id]);
+  const inkLit = line && lights.some((l) => l.affectInk && l.strength > 0);
   const stack: string[] = [];
   if (color) stack.push('color (Normal)');
   for (const l of lights) stack.push(`${folder(l.name)} (${BLEND_NAME[l.blend] ?? l.blend}, ${l.strength}% opacity, clipped to color)`);
@@ -27,6 +28,7 @@ export async function exportPngLayers(p: Project, choice: ExportChoice, onProgre
     `TieDown export: ${p.name}`, `${p.width}×${p.height}, ${p.fps} fps, frames ${a} to ${b}.`, '',
     'Stack these folders bottom to top:', ...stack.map((s, i) => `${i + 1}. ${s}`), '',
     'Each light is already cut to its part. Use the blend mode and opacity listed above.',
+    ...(inkLit ? ['The line sequence includes light passes with Affect ink enabled.'] : []),
     combined ? 'The "combined" folder holds the finished picture.' : '',
   ].join('\n');
   await zip.add(`${safe}/README.txt`, new TextReader(note));
@@ -40,7 +42,7 @@ export async function exportPngLayers(p: Project, choice: ExportChoice, onProgre
     if (ei !== renderedExposure) {
       pictures = [];
       const e = p.exposures[ei]!;
-      if (line) pictures.push({ path: `line/${safe}_line`, png: await blob(inkLayer(p, e.drawing)) });
+      if (line) pictures.push({ path: `line/${safe}_line`, png: await blob(litInkLayer(p, ei, only)) });
       if (color) pictures.push({ path: `color/${safe}_color`, png: await blob(colorLayer(p, e.drawing)) });
       for (const l of lights) {
         const layer = lightLayer(p, ei, l) ?? makeCanvas(p.width, p.height);

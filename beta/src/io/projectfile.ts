@@ -6,6 +6,7 @@
  * can store a reference image as a separate asset. Version 5 keeps shadow suggestions.
  * Version 6 adds Directional Edge. Version 7 stores light gradients. Version 8 keeps curve handles.
  * Version 9 keeps shot ink colours and uses the blue channel of paint PNGs for ink brush marks.
+ * Version 10 adds the per-light Affect ink setting.
  */
 import { BlobWriter, TextReader, BlobReader as ZBlobReader, ZipWriter, type FileEntry } from '@zip.js/zip.js';
 import { updateFillFlag } from '../core/check';
@@ -15,7 +16,7 @@ import { decode, decodePlane } from './images';
 import { entryBlob, entryBytes, shownName } from './zipread';
 
 export const FORMAT = 'tiedown';
-export const VERSION = 9;
+export const VERSION = 10;
 const REFERENCE_PATH = 'reference/image';
 
 function canvasBlob(c: HTMLCanvasElement): Promise<Blob> {
@@ -48,7 +49,7 @@ export async function saveProject(p: Project): Promise<Blob> {
   const { drawings, reference, shadowSuggestions, inkColors, ...rest } = p;
   const curved = p.shapes.some((s) => s.keys.some((k) => k.tangents)) || shadowSuggestions?.some((s) => s.tangents);
   const hasInkColors = !!inkColors && Object.keys(inkColors).length > 0;
-  const version = hasInkColors || drawings.some((d) => d.ink) ? 9 : curved ? 8 : p.shapes.some((s) => s.gradient) ? 7 : p.shapes.some((s) => s.directionalEdge) ? 6 : shadowSuggestions?.length ? 5 :
+  const version = p.lights.some((light) => light.affectInk) ? 10 : hasInkColors || drawings.some((d) => d.ink) ? 9 : curved ? 8 : p.shapes.some((s) => s.gradient) ? 7 : p.shapes.some((s) => s.directionalEdge) ? 6 : shadowSuggestions?.length ? 5 :
     reference ? 4 : drawings.some((d) => d.paintOwners) ? 3 : drawings.some((d) => d.sourceFill) ? 2 : 1;
   const json = {
     format: FORMAT, version, ...rest,
@@ -109,9 +110,10 @@ export async function openProject(entries: FileEntry[]): Promise<Project> {
     const image = await entryBlob(entry);
     reference = { name: String(raw.reference.name || 'Reference image'), image: image.slice(0, image.size, String(raw.reference.type || '')) };
   }
-  const { format: _f, version: _v, flags, ...rest } = raw;
+  const { format: _f, version: _v, flags, dismissedLighting, ...rest } = raw;
   void _f; void _v;
-  return { ...rest, drawings, reference, flags: Object.fromEntries(Object.entries(flags ?? {}).map(([i, message]) =>
+  const dismissed = Array.isArray(dismissedLighting) ? dismissedLighting.filter((value) => typeof value === 'string') : undefined;
+  return { ...rest, drawings, reference, dismissedLighting: dismissed, flags: Object.fromEntries(Object.entries(flags ?? {}).map(([i, message]) =>
     [i, typeof message === 'string' ? updateFillFlag(message) : undefined])) } as Project;
 }
 

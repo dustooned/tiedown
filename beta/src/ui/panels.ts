@@ -11,6 +11,7 @@ import { art, type ArtName } from './art';
 import { ask, busy } from './dialog';
 import { h, toast } from './dom';
 import { icon, type IconName } from './icons';
+import { reviewLighting, type LocateFinding } from './lighting-review';
 import type { Prefs } from './prefs';
 
 export interface PanelHost {
@@ -54,7 +55,7 @@ function brushSizeControl(app: App): HTMLElement | null {
     slider('Brush size', app.brushSize, 1, 80, (v) => { app.brushSize = v; }, ' px') : null;
 }
 
-export function renderPanel(app: App, host: PanelHost, pointControls: HTMLElement | null, locatePixel: (finding: PixelFinding) => void): HTMLElement {
+export function renderPanel(app: App, host: PanelHost, pointControls: HTMLElement | null, locatePixel: LocateFinding): HTMLElement {
   const p = app.project!;
   const body = h('div', { class: 'pnl-body' });
   switch (app.mode) {
@@ -183,7 +184,7 @@ function shade(hex: string): string {
 
 // ---- Check
 
-function checkPanel(app: App, locatePixel: (finding: PixelFinding) => void): Node[] {
+function checkPanel(app: App, locatePixel: LocateFinding): Node[] {
   const p = app.project!;
   const flagged = app.flagged(), empty = app.emptyDrawings();
   const di = app.di;
@@ -220,23 +221,31 @@ function checkPanel(app: App, locatePixel: (finding: PixelFinding) => void): Nod
   ];
 }
 
-function pixelCheck(app: App, locate: (finding: PixelFinding) => void): HTMLElement {
+function pixelCheck(app: App, locate: LocateFinding): HTMLElement {
   const scan = app.pixelScan;
+  const active: PixelFinding[] = [], dismissed: PixelFinding[] = [];
+  for (const finding of scan?.findings ?? []) (app.lightingDismissed(finding) ? dismissed : active).push(finding);
+  const list = (findings: PixelFinding[]) => h('ol', { class: 'flags' }, ...findings.map((finding) => {
+    const here = finding.kind === 'paint' ? finding.drawing === app.di : finding.exposure === app.ei;
+    const label = 'signature' in finding ?
+      `Possible ${finding.shadow ? 'shadow' : 'lighting'} ${finding.kind} on ${swatchName(app.project!, finding.part)}${finding.kind === 'jump' ? ` from frame ${finding.frame - 1}` : ''}` :
+      finding.kind === 'paint' ? `${finding.count} possible paint speck${finding.count === 1 ? '' : 's'}` :
+      `${finding.count} pixel${finding.count === 1 ? '' : 's'} with excess light coverage`;
+    return h('li', {}, h('button', { type: 'button', class: `flag-row${here ? ' on' : ''}`, onclick: () => {
+      if ('signature' in finding) void reviewLighting(app, finding, locate);
+      else locate(finding);
+    } },
+      icon('flag', 'mini'), h('b', {}, `Frame ${finding.frame}`), h('span', {}, label)));
+  }));
   return section('Shot checks', btn('Scan shot', async () => {
     const progress = busy('Checking paint and lighting');
     try { await app.scanPixels(progress.set); }
     catch { toast('Could not scan this shot.'); }
     finally { progress.close(); }
   }, 'check'), scan ? h('p', { class: 'muted small', role: 'status' },
-    `${scan.drawings} drawing${scan.drawings === 1 ? '' : 's'} scanned. ${scan.findings.length ? 'Select a result to inspect it.' : 'No issues flagged.'}`) : null,
-  scan?.findings.length ? h('ol', { class: 'flags' }, ...scan.findings.map((finding) => {
-    const here = finding.kind === 'paint' ? finding.drawing === app.di : finding.exposure === app.ei;
-    const label = finding.kind === 'paint' ? `${finding.count} possible paint speck${finding.count === 1 ? '' : 's'}` :
-      finding.kind === 'light' ? `${finding.count} pixel${finding.count === 1 ? '' : 's'} with excess light coverage` :
-      `Possible ${finding.shadow ? 'shadow' : 'lighting'} ${finding.kind} on ${swatchName(app.project!, finding.part!)}${finding.kind === 'jump' ? ` from frame ${finding.frame - 1}` : ''}`;
-    return h('li', {}, h('button', { type: 'button', class: `flag-row${here ? ' on' : ''}`, onclick: () => locate(finding) },
-      icon('flag', 'mini'), h('b', {}, `Frame ${finding.frame}`), h('span', {}, label)));
-  })) : null);
+    `${scan.drawings} drawing${scan.drawings === 1 ? '' : 's'} scanned. ${active.length ? 'Select a result to inspect it.' : dismissed.length ? 'No open flags.' : 'No issues flagged.'}`) : null,
+  active.length ? list(active) : null,
+  dismissed.length ? fold(`Dismissed (${dismissed.length})`, list(dismissed)) : null);
 }
 
 function shadowCheck(app: App): Node[] {
@@ -371,6 +380,7 @@ function lightPanel(app: App, host: PanelHost, pointControls: HTMLElement | null
     section('Lights', ...main, fold('More lights', ...more)),
     section(l.name,
       slider('Strength', l.strength, 0, 100, (v) => app.editLight(l.id, { strength: v }), '%'),
+      toggle('Affect ink', !!l.affectInk, (on) => app.setLightInk(l.id, on), 'Apply this light to the existing line work.'),
       l.covers ? h('p', { class: 'muted small' }, 'The lit side washes over every coloured part. Shadow shapes then cut into it.') : h('div', {},
         h('label', { class: 'field' }, h('span', {}, 'Stays inside'), partSelect(app)),
         h('div', { class: 'seg', role: 'group', 'aria-label': 'New shapes' },
@@ -435,7 +445,7 @@ function sendPanel(app: App, host: PanelHost): Node[] {
       p.source.twoDope?.archiveKey
         ? btn('Back to 2Dope', host.sendToTwoDope, 'save', 'btn wide') : null,
       p.source.twoDope?.archiveKey
-        ? h('p', { class: 'muted small' }, 'Downloads a new .2dope with Line, Color and Shadow across the full source layer. Use the switches above for those three layers. For other lights, use PNG layers.')
+        ? h('p', { class: 'muted small' }, 'Downloads a new .2dope with Line, Color and Shadow across the full source layer. Use the switches above for those three layers. For other lights and ink lighting, use PNG layers.')
         : h('p', { class: 'muted small' }, 'Open an original .2dope to send Line, Color and Shadow back to 2Dope.')),
     section('Coming next',
       h('ul', { class: 'soon' },

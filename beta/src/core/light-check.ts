@@ -59,6 +59,18 @@ export interface LightChange {
   exposure: number;
   part: number;
   spot: PixelSpot;
+  referenceSpot: PixelSpot;
+  returnSpot?: PixelSpot;
+  signature: string;
+}
+
+function lightSignature(probes: readonly Probe[]): string {
+  let hash = 2166136261;
+  for (const { samples, spot } of probes) {
+    for (const value of [spot.x, spot.y, spot.width, spot.height]) hash = Math.imul(hash ^ value, 16777619);
+    for (const value of samples) hash = Math.imul(hash ^ Math.round(value / 4), 16777619);
+  }
+  return (hash >>> 0).toString(16);
 }
 
 /** Identify large changes and prefer a one-drawing flicker when the next pose returns to the previous lighting. */
@@ -73,7 +85,10 @@ export function lightingChanges(frames: readonly LightingFrame[]): LightChange[]
       const next = frames[exposure + 1]?.get(part);
       const returns = next && (compare(here, next) ?? 0) >= .18 && (compare(prev, next) ?? 1) <= .08;
       if (returns) flickerEnds.set(part, exposure + 1);
-      findings.push({ kind: returns ? 'flicker' : 'jump', exposure, part, spot: here.spot });
+      const kind = returns ? 'flicker' : 'jump';
+      const signature = lightSignature(returns ? [prev, here, next] : [prev, here]);
+      findings.push({ kind, exposure, part, spot: here.spot, referenceSpot: prev.spot,
+        returnSpot: returns ? next.spot : undefined, signature: `${kind}:${exposure}:${part}:${signature}` });
     }
   }
   return findings;
