@@ -1,6 +1,6 @@
 # TieDown build plan
 
-Draft 15, 2026-12-12. Background research: [TieDown-Project-Notes.md](TieDown-Project-Notes.md) and [Klaus-Tools-Video-Notes.md](Klaus-Tools-Video-Notes.md). Where they differ, this plan wins. This file is meant to be read on its own: it does not assume any earlier chat.
+Draft 18, 2026-12-13. Background research: [TieDown-Project-Notes.md](TieDown-Project-Notes.md), [Klaus-Tools-Video-Notes.md](Klaus-Tools-Video-Notes.md) and [Lighting-Reference-Tutorials.md](Lighting-Reference-Tutorials.md). Where they differ, this plan wins.
 
 ## What it is
 
@@ -30,7 +30,7 @@ Each tool works with no setup. Extra settings sit under **More**.
 | Fill | Click or drag. One click fills right up under the line, with no white edge | Gap size, grow under line, tolerance, lasso fill (add with Shift, remove with Alt), hard touch-up brush |
 | Color | Labeled swatches, eyedropper | Gradient settings, recolor everywhere, one-frame override |
 | Matte | Made from the fill | Add, subtract, feather, grow or shrink |
-| Check | Next flag | Sensitivity, lock approved frames, grey view to check light and dark |
+| Check | Next flag, compare with last approved drawing, highlight the flagged region | Sensitivity, lock approved frames, grey view to check light and dark |
 | Light | Draw shadow, lit side color, light list, part picker, snap to line | Softness per point, sharp or smooth corners, occlusion, highlight, clip or free, blend, shadow fill |
 
 ## Modes and screen styles
@@ -88,7 +88,7 @@ One **Open** button and one drop area take everything. The number is the build s
 | PSD or OpenRaster | Layers, with line and color guessed from names | 7 | 2Dope |
 | SVG | Line art turned into pixels | 7 | 2Dope |
 | PDF | One drawing per page | 7 | 2Dope |
-| Concept art (any picture) | Dropped on the palette panel as a reference | 2 | New |
+| Reference picture (PNG, JPG or WebP) | **Add Reference Image** opens it for viewing and optional color sampling | 2 | 2Dope Reference window |
 
 **How a file is read**
 
@@ -122,8 +122,8 @@ One **Open** button and one drop area take everything. The number is the build s
 
 ## Palette
 
-- **Reference:** drop in concept art and keep it beside the canvas. The app suggests a short set of swatches from it, or from an area you drag over.
-- **Quick add:** click the eyedropper on the reference or the artwork to add a swatch. Hold one key to use it without switching tools.
+- **Quick add:** use the eyedropper on the artwork or in the Reference view to add a swatch. Hold one key to use it without switching tools.
+- **Suggest Swatches:** explicitly ask for a short set of colors from the reference image. Sampling a selected area can follow the initial viewer.
 - **Labels:** name swatches and parts, such as "Skin" or "Face". Renaming never breaks fills.
 - **Gradients:** make a swatch a two-color blend, linear or round. Drag on the canvas to set direction and length. Add more color stops under More.
 - **Shadow tone (optional, under More):** a swatch can carry a second color, its own shadow tone, picked by hand or filled in all at once by an **Auto shadow tones** button that darkens and desaturates every swatch. Edit any tone afterward. A swatch with no shadow tone set just has none; nothing is required here for Simple shading to work. See **Shadow color** under Lighting.
@@ -131,6 +131,14 @@ One **Open** button and one drop area take everything. The number is the build s
 - A gradient stays attached to its part across frames, with a one-frame fix when needed.
 - The palette saves with the project and can be loaded into another shot.
 - Going back to 2Dope, gradients arrive as painted color. They stay editable in the TieDown project.
+
+## Reference views
+
+- **Reference images:** a separate **View Reference** toggle in Fill and Light opens a panel like 2Dope's Reference window. Use **Add Reference Image** to pick or drop concept art, a color script, or any supported still. The panel docks beside the canvas on wider screens. On smaller screens, students can move or hide it. Fit, zoom and pan work independently of the drawing.
+- **Color sampling:** opening or closing the viewer leaves the palette as it is. The eyedropper and **Suggest Swatches** are separate actions. Save the reference image inside the `.tiedown` project so it can reopen on a second device. Keep it out of the returned precomp and rendered exports.
+- **Scene background:** a separate **Show Background** toggle previews the scene behind the working drawing in Fill and Light. Use the background from the 2Dope shot when TieDown can display it, or let the student pick a still to preview in its place. This preview helps students judge colors and shadows. The original 2Dope background stays in its source layer.
+
+The Reference viewer passed browser tests for touch sampling, zoom and pan, moving the panel on smaller screens, and docking beside the canvas. A saved reference reopened after a fresh load and stayed out of both PNG and 2Dope exports.
 
 ## Lighting
 
@@ -145,13 +153,13 @@ Based on the two Klaus (SPA Studios) Jesper lighting time-lapses and the demo of
 | Light list | Lit side, Shadow, Ambient, Rim and Bounce, each with color, on/off and strength. Occlusion and highlight under More. LAS uses the same fixed list per character (it calls the lit side "Sunny-Side") with a few more types, so the list stays fixed and named rather than free layers |
 | Shadow color | Two modes, picked per project. **Single color** (default): the Shadow light has one color and strength, same as the Klaus LAS build, and it tints every part the shape covers. **By swatch** (under More): each swatch's own shadow tone is used instead, so a red coat and tan skin shadow in their own hue, as in the newer LAS build's palette. A swatch with no shadow tone set falls back to the light's single color, so switching modes never breaks a shot or loses data |
 | Shadow fill | One slider per character that lifts every shadow toward the base color. LAS has this as "Shadow-Fill". Under More |
-| Shapes | Start from a circle, a square or clicked points. Each light holds a stack of shapes. Each shape has its own strength and opacity, and adds or removes |
+| Shapes | Start from a circle, a square or clicked points. The Points tool starts with a limit of 8 corners and offers 4, 6, 8 or 12. Each light holds a stack of shapes. Each shape has its own strength and opacity, and adds or removes |
 | Corners | Each shape is smooth or sharp-cornered, switched per shape (LAS: "tangent") |
-| Snap to line | Points dragged near a drawn line stick to it, so the shadow edge sits on the student's line instead of beside it. Uses the line layer TieDown already keeps separate |
+| Snap to line | Points and Corners snap to nearby ink on the current drawing's line layer. A teal ring shows the target. Turn it off in Light or hold Alt or Option to place a point freely |
 | Parts | A shape stays inside the chosen part. Students name their own parts: face or hair, a material such as gold buttons, or the whole character |
 | Part view | Black background, lines in a dim color, the chosen part in white, as in LAS. For picking parts and checking fills |
 | Edge | Hard to soft, set for the whole shape. Under More, an outer edge line with its own points sets the softness point by point. Its points follow the shape's points unless unlinked (LAS: "feather" and "point-feather link") |
-| Keys | Change a shape over time. The shape keeps the same points from key to key, so it can be reposed rather than redrawn |
+| Keys | Move the whole shape or drag individual corners to key a new pose. Keep the corner count and order fixed across keys so TieDown can interpolate the outline between drawings |
 | Suggest a shape | The light orb or rim proposes a starting shape the student can edit |
 | Track | A shape follows its part's matte, switched per shape (LAS has a per-shape tracking mode and a "magnet" switch; what they do exactly is not shown). Lost tracking goes to the review queue |
 | Scene colors | Save a set of light colors and reuse it on other shots |
@@ -160,7 +168,7 @@ Based on the two Klaus (SPA Studios) Jesper lighting time-lapses and the demo of
 
 **Light moves when the drawing moves.** On a held drawing the light holds too. The first time-lapse's before-and-after clips behave this way, and it lets the light layers share timing with line and color.
 
-**The background stays visible** while filling and lighting, so colors are judged against it.
+Use **Show Background** in Fill and Light to judge colors against the scene. Use **View Reference** to keep separate concept art or a color reference in view.
 
 Following the part's matte should handle movement, size and tilt. Head turns will still need keys. This is untested, and the Shadow Study prototype only tracks sideways and up-down movement.
 
@@ -177,9 +185,11 @@ Each chosen layer stays a plain layer, unchanged and hidden. Its own **TieDown**
 - Saving again updates the precomp, and asks first if it was edited in 2Dope.
 - TieDown will not save over a file version it does not know.
 
-**When the animation changes.** Students will fix drawings after lighting has started. On reopening, TieDown compares the pictures. Unchanged drawings keep their fills and light. Changed and new drawings go to Check.
+**When the animation changes.** Open the revised source alongside the saved TieDown project. Match unchanged drawings even if their holds or positions changed. Keep their fills and lighting work with the drawing, and send changed, new or ambiguous matches to Check. Show what carried over before exporting a revised copy. Keep precomp replacement separate so a refresh can ship without overwriting a 2Dope project.
 
 **Keep both files.** The `.2dope` holds the finished layers. The TieDown project holds the editable shapes. Without it, light comes back as pictures only.
+
+**Preserve imported paint.** The beta keeps gradients, soft edges, transparency and colors outside the initial 24 editable swatches. An untouched drawing reuses the original fill PNG when sent back to 2Dope. Older TieDown projects keep their saved edits and palette. Paint the old importer discarded can be recovered from the original `.2dope` through a separate recovery workflow.
 
 The beta can export a new `.2dope` copy with Line, Color and Shadow in a precomp. The original layer is kept and hidden in the copy. Chrome downloads from seven local student shots passed 2Dope's project reader, and one copy opened through its normal import screen. A targeted test passed for an existing clipped layer above the original and for keyed position. Other light passes still travel as PNG layers. Updating an existing TieDown precomp and rematching revised sources are future work.
 
@@ -193,7 +203,7 @@ Line, color and each light type (lit side, shadow, ambient, rim, bounce, occlusi
 
 **Export switches.** The export window has an on/off switch for each layer: line, color and each light type.
 
-- A preview shows exactly what will be exported.
+- The preview follows the chosen format and its layer switches. For the February 2Dope workflow, match both Lit side and Shadow to the result in 2Dope. Show which passes a format can carry, and send unsupported passes as PNG layers. Check the same frame in TieDown's export preview and the reopened file, including Color off and a held drawing.
 - Presets: **Everything**, **No lighting**, **Lighting only**.
 - For 2Dope, a switched-off layer is still included, just hidden, so it can be turned back on. Color is set to 0% opacity instead, so the lights still show. For PNG, MP4 and GIF it is left out.
 - Switches change the export only. The project keeps every layer.
@@ -223,7 +233,7 @@ These cases were identified by reading 2Dope's code. The round-trip results abov
 
 **First proof completed:** the beta returns a precomp with Color and a clipped Shadow. Tests checked timing, movement, clipping, preserved source assets, and hiding Color while leaving Shadow visible. Changing a source drawing and rematching it in TieDown still needs a workflow and test.
 
-**Needed to start:** two or three real student `.2dope` files and one short video of digital line art.
+**Test material:** the first round trip used seven local student `.2dope` shots. For the next pass, add a short digital line-art video and shots with a head turn, blink or hand crossing the face.
 
 ## Build order
 
@@ -231,28 +241,44 @@ These cases were identified by reading 2Dope's code. The round-trip results abov
 
 | # | Build | Done when |
 |---|---|---|
-| **1. Open and save** | `.2dope`, image sequence and ZIP import, layer picking, timeline (drawings, holds, play, start and end), autosave, project file, device detection, Simple screen style | A 10-second shot goes into TieDown and back to 2Dope intact, on an iPad and a lab PC |
-| **2. Fill** | Click and drag fill, gap closing, part view, undo, concept-art reference, eyedropper, labeled swatches, gradients | A drawing is filled from a concept-art palette, with one gradient, without changing its line |
-| **3. Check** | Carry fills across frames, flag doubtful ones on the timeline, accept, fix or skip, rematch after drawings change | A hand crossing a face gets flagged, and approved frames stay put |
-| **4. Shadow** | Lit side and shadow in Single color mode, own parts, shapes with edges and keys, snap to line, export switches, PNG layers, web link | A hand-drawn shadow follows a head turn with a few keys, and the shot ends up in a finished film |
-| **5. Pictures and video** | Video import, white background removal, set holds, MP4 export | A short video of digital line art is filled, shadowed and saved as a clip the film editor opens |
+| **1. Open and save** | `.2dope`, image sequence and ZIP import, preserve existing paint, layer picking, timeline (drawings, holds, play, start and end), autosave, project file, device detection, Simple screen style | A 10-second shot goes into TieDown and back to 2Dope intact. The student can move the saved project from an iPad to a lab PC |
+| **2. Fill** | Click and drag fill, gap closing, part view, undo, independent reference viewer and scene background preview, eyedropper, labeled swatches, gradients | A student opens a reference, inspects it without changing any swatches, and then samples a color. They fill a drawing with that color and a gradient. The ink survives the round trip |
+| **3. Check** | Repeat fills without replacing hand corrections or approved drawings. Compare flagged drawings side by side with their last approved reference, highlight the suspect region, and let students accept, fix or skip. Rematch fills and light when the source is revised | A blink and a hand crossing the face exercise the flags. The student can see which region needs checking. Repeat preserves hand corrections and approvals. Revising one drawing sends it to Check and keeps the work on the other drawings |
+| **4. Shadow** | Lit side and Shadow in Single color mode, custom shapes with corner editing at keys, Part view in Light, snap to line, format-specific export preview and switches, PNG layers, web link | A hand-drawn shadow follows a head turn with a few keys. The reopened 2Dope file matches the preview for the core lighting passes |
+| **5. Pictures and video** | Video import, white background removal, set holds, MP4 export. Use a compressed digital line-art clip to test the import and fill together | The clip can be filled, checked and shadowed, then opened in the class film editor at the expected dimensions, frame rate and duration |
 
 **After the core, in this order**
 
 | # | Build | Done when |
 |---|---|---|
-| **6. More light** | Ambient, rim, bounce, occlusion, highlight, tracking, shape suggestions, scene colors, point-by-point outer edge, shadow fill, By-swatch shadow color and Auto shadow tones | Ambient and rim sit on a shadowed shot, a tracked shape stays on its part, and switching a shot to By swatch shadows it per color without redrawing a shape |
+| **6. More light** | Ambient, rim, bounce, occlusion, highlight, tracking, shape suggestions, scene colors, point-by-point outer edge, shadow fill, By-swatch shadow color and Auto shadow tones, linked angle (a light mirrors another's angle to the opposite side), linked edge softness between shapes | Ambient and rim sit on a shadowed shot, a tracked shape stays on its part, switching a shot to By swatch shadows it per color without redrawing a shape, and linking the Shadow's angle to the Lit side keeps them opposite as either one turns |
 | **7. Extras** | Other screen styles and Customize, GIF, PSD, OpenRaster, SVG and PDF import, GIF export, before and after, offline copy | Each screen style opens the same shot |
 
-If time runs short, drop step 7, then step 6. If the core itself looks at risk, decide what gives at the step 2 check. Run one of your own shots through the core and watch a few students use it before release.
+If time runs short, drop step 7, then step 6. If the core itself looks at risk, decide what gives at the step 2 check.
 
-**Next lighting test:** draw a small custom shadow, then drag its existing corners into a second pose. Keep corner count and order fixed across keys. On a head turn, check that the outline interpolates between drawings, stays still through holds, survives save and reopen, and returns in the Shadow pass. Test snap to line after manual corner editing works.
+**Corner editing proof:** draw a small custom shadow and use **Corners** to drag an existing handle on another drawing. Keep corner count and order fixed across keys. The built-in head turn passed this workflow with simulated tablet taps, Undo and Redo, save and reopen, and Shadow export at frames sampled across three holds. Placement, dragging and free placement with Snap to line passed on the head turn and one local student shot. Repeat the workflow on a physical iPad.
+
+**Light gradient proof:** a shape can use the light's colour and a second stop in a straight or round gradient. On the three-drawing student cheek-shadow shot, PNG captures from Light playback, Check playback, and paused scrubbing matched the combined PNG at frames 1, 7, 12, 19, 25, and 51. Regular blur and Directional Edge both stayed within the part on all three drawings. Save and reopen kept the gradient and the existing holds. This check ran in desktop Chrome.
+
+**Held-frame reuse:** desktop Chrome recomposed the artwork three times across the 72-frame shot in both Light and Check, down from 72 times. Scrubbing all 72 frames produced the same counts. TieDown reused the composed canvas during the 11-, 13-, and 48-frame holds. A gradient edit on frame 7 refreshed the artwork and the next frame reused it. After the edit, nine matching PNG captures from playback and paused scrubbing matched the export pixel for pixel, including both sides of each drawing change. With the original gradient settings, all 360 exported PNGs were byte-identical before and after the workspace change.
+
+## Classroom pilot
+
+1. Run a short shot through **Open → Fill → Check → Light → Send** on a lab PC and a physical iPad. Watch a student correct a flagged drawing, key a shadow through a head turn, and open the result back in 2Dope. Compare the result with the export preview.
+2. Check save and recovery in the middle of the shot. Save the `.tiedown` on the iPad, copy it and the original `.2dope` to the lab PC, reopen, and select the original when exporting. Check that editable swatches, fills, keys and any saved reference image travel with the project. Play and export a representative 10-second shot on both devices, and record any lost work, unreadable controls, playback stalls or memory failures.
+3. Before class, check what students see when importing a layer with vector lines or custom Fill settings. Explain any unsupported artwork or export settings at the point of use, with a path to prepare the shot in 2Dope.
+4. **Release check:** open a painted 2Dope shot with more than 24 colors, a gradient and a soft or transparent edge. Return a copy with no edits or new lighting. Compare the returned render with the original at matching frames, including a hold. A 24-frame stress fixture and a 23-frame student shot both passed pixel comparison in 2Dope's compositor after a TieDown save and reopen. Repeat the check on the classroom devices.
+
+Use what slows students down in the pilot to order the work on per-swatch shadow tones, automatic tracking and point-by-point feathering.
 
 ## Testing the fill and flags
 
+The browser hand-crossing fixture passed in Check. Compare highlighted the face beside the approved drawing. After a brush fix, an erasure, and a save and reopen, repeating again kept both corrections. A separate test caught gradual drift against the last approval. Repeat protects existing paint in older projects, but older saves did not record deliberate erasures.
+
 - Keep a few test shots with hand-checked mattes, including a head turn, blink, held drawing and hand crossing. Include one picture sequence and one video.
 - After each change, count errors caught, errors missed and false flags.
-- Flags compare each region with the last approved frame, so slow drift shows up too.
+- Compare each region with the last approved drawing to catch slow drift. Use the starting drawing as the baseline until a later drawing is approved.
+- Label both frames in the side-by-side review. Highlight the suspect region on the flagged frame and keep the ink visible so students can locate the leak, missing fill or drift.
 - Flagging will not be perfect, so students can always play the mattes back and fix them by hand.
 
 ## Risks
@@ -260,7 +286,8 @@ If time runs short, drop step 7, then step 6. If the core itself looks at risk, 
 - February is 7 to 11 weeks away. Recheck the core after step 2.
 - Video is in the core and is harder to fill than 2Dope files, because compression blurs the line. Try a real sample during step 2.
 - iPad memory is limited, and Safari may ignore canvas blur. Test on a real iPad in step 1.
-- Snap to line is in step 4 but untested on rough or sketchy lines. Try it on a real student shot early in step 4.
+- Use the same light rendering path while paused, scrubbing, playing, and exporting. Compare matching frames in the step-4 and pilot checks with a soft edge clipped to a moving part, a gradient that changes across exposures, and a held drawing. Measure recomposition during the hold on classroom devices. [Moho 14.2 playback study](Moho-14-2-Render-Notes.md)
+- Try Snap to line on rough or faint ink during the pilot. One student shot passed the browser check. Rough sketches and a physical iPad still need a pass.
 
 ## Later, only if needed
 
@@ -272,9 +299,9 @@ PSD and OpenRaster export, sprite sheets, subsurface and translucent light (LAS 
 - Reuse from `2Dope\beta`: project files, device and memory handling, masks and video. Check each before relying on it.
 - Held drawings are stored once. Hand edits are kept apart from automatic results, so re-running never erases them.
 - Fill references: SPA's Photoshop flatting tips, which show a plain bucket fill leaving a pale edge, and their outline, select, grow and fill routine. TieDown does that routine in one click.
-- Lighting references: `Shadow-Study.html`, the two Jesper time-lapses, and the LAS demo in "Tools used at Klaus" (Les Films du Poisson Rouge). SPA's painting time-lapses also check light and dark in grey, and add occlusion and bounce last. Copy the workflow, not the studio's art or screen design.
+- Lighting references: `Shadow-Study.html`, the two Jesper time-lapses, the LAS demo in "Tools used at Klaus" (Les Films du Poisson Rouge), and four general 2D lighting tutorials (Shadow Studio 2, EbSynth, Moho 14, manual After Effects shading; see [Lighting-Reference-Tutorials.md](Lighting-Reference-Tutorials.md)). SPA's painting time-lapses also check light and dark in grey, and add occlusion and bounce last. Copy the workflow and technique, not any studio's art or screen design.
 
 ## Still to decide
 
 - Which film editor students use, and their frame size.
-- Where real student drawings for testing will come from.
+- Which student shots are cleared for use in the classroom pilot.

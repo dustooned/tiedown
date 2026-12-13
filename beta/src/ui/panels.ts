@@ -2,12 +2,13 @@
  * The side panel: what you can set in the current mode, in plain words, with a short "how" card
  * at the bottom that teaches the step. Everything advanced sits under a "More" fold.
  */
-import { holdsLocked, type LightId } from '../core/project';
+import { holdsLocked, supportsDirectionalEdge, swatchName, type DirectionalEdge, type Gradient, type LightId, type ShadowSuggestion, type Shape } from '../core/project';
+import { canCarryShadow, shadowSuggestionApplies } from '../core/shadow-transfer';
 import { exportPngLayers, download } from '../io/exportpng';
-import { decode, suggestColors } from '../io/images';
+import { checkPreview, compareShadow } from '../render/render';
 import type { App, Mode } from './app';
 import { art, type ArtName } from './art';
-import { busy } from './dialog';
+import { ask, busy } from './dialog';
 import { h, toast } from './dom';
 import { icon, type IconName } from './icons';
 import type { Prefs } from './prefs';
@@ -55,7 +56,7 @@ export function renderPanel(app: App, host: PanelHost, pointControls: HTMLElemen
     case 'open': body.append(...openPanel(app, host)); break;
     case 'fill': body.append(...fillPanel(app)); break;
     case 'check': body.append(...checkPanel(app)); break;
-    case 'light': body.append(...lightPanel(app, pointControls)); break;
+    case 'light': body.append(...lightPanel(app, host, pointControls)); break;
     case 'send': body.append(...sendPanel(app, host)); break;
   }
   const hint = HINTS[app.mode];
@@ -125,27 +126,18 @@ function fillPanel(app: App): Node[] {
         slider('Angle', s.grad.angle, 0, 360, (v) => app.editSwatch(s.id, { grad: { ...s.grad!, angle: v } }, false), '°')));
     }
   });
-  const picker = h('input', { type: 'file', accept: 'image/png,image/jpeg,image/webp', hidden: true }) as HTMLInputElement;
-  picker.addEventListener('change', async () => {
-    const f = picker.files?.[0];
-    if (!f) return;
-    const colors = suggestColors(await decode(f), 6);
-    colors.forEach((c, i) => app.addSwatch(c, `Concept ${i + 1}`));
-    toast(`${colors.length} swatches added from ${f.name}.`);
-  });
-  const paint = p.drawings[app.di]!.paint;
-  const seeds = (p.seeds[app.di] ?? []).filter((s) => paint[s.y * p.width + s.x] === s.swatch).length;
+  const seeds = app.activeFillSeeds(app.di).length;
   return [
-    section('Swatches', list, h('div', { class: 'row' }, btn('New swatch', () => app.addSwatch('#9fd4c9'), 'plus'), btn('From concept art', () => picker.click(), 'image')), picker,
+    section('Swatches', list, h('div', { class: 'row' }, btn('New swatch', () => app.addSwatch('#9fd4c9'), 'plus')),
       h('p', { class: 'muted small' }, 'Change a swatch and every drawing that uses it changes too. Swatches are also the parts that light can stay inside.')),
     section('Next drawings',
       h('p', { class: 'muted' }, seeds ? `${seeds} fill${seeds > 1 ? 's' : ''} on this drawing can be repeated on the drawings after it.` : 'Fill this drawing first, then repeat it on the rest.'),
       btn('Repeat fills on later drawings', () => {
         const r = app.carryFills();
-        if (!r.filled) { toast('Nothing to repeat yet: fill this drawing first.'); return; }
-        toast(`${r.filled} drawings filled. ${r.flagged ? `${r.flagged} flagged for a look in Check.` : 'Nothing flagged.'}`, 4500);
+        if (!r.processed) { toast(seeds ? 'No later drawings to repeat on.' : 'Use Fill on this drawing first.'); return; }
+        toast(`Checked ${r.processed} later drawing${r.processed === 1 ? '' : 's'}. ${r.flagged ? `${r.flagged} ready to review in Check.` : 'Nothing flagged.'}`, 4500);
       }, 'wand', 'btn primary wide'),
-      h('p', { class: 'muted small' }, 'Approved drawings are never changed.')),
+      h('p', { class: 'muted small' }, 'Repeat keeps hand edits, erasures, and approved drawings.')),
     section('Tools',
       app.tool === 'brush' || app.tool === 'eraser' ? slider('Brush size', app.brushSize, 2, 80, (v) => { app.brushSize = v; }, ' px') : null,
       h('ul', { class: 'keys' },
@@ -173,6 +165,7 @@ function checkPanel(app: App): Node[] {
   const p = app.project!;
   const flagged = app.flagged(), empty = app.emptyDrawings();
   const di = app.di;
+  const review = app.reviewFor(di);
   const list = h('ol', { class: 'flags' }, ...flagged.map((d) => h('li', {},
     h('button', { type: 'button', class: `flag-row${d === di ? ' on' : ''}`, onclick: () => app.gotoDrawing(d) }, icon('flag', 'mini'), h('b', {}, `Drawing ${d + 1}`), h('span', {}, p.flags[d]!)))));
   return [
@@ -180,7 +173,19 @@ function checkPanel(app: App): Node[] {
       p.flags[di] ? h('p', { class: 'note' }, icon('flag', 'mini'), p.flags[di]!) : h('p', { class: 'muted' }, p.approved[di] ? 'Approved. Repeating fills will leave it alone.' : 'No problems found.'),
       h('div', { class: 'row' },
         p.approved[di] ? btn('Unapprove', () => app.approve(di, false), 'close') : btn('Looks right', () => { app.approve(di); app.nextFlag(); }, 'ok', 'btn primary'),
-        btn('Next flag', () => { if (!app.nextFlag()) toast('No flags left.'); }, 'next'))),
+        btn('Next flag', () => { if (!app.nextFlag()) toast('No flags left.'); }, 'next'),
+        review ? btn('Compare', () => {
+          app.stop();
+          const preview = (drawing: number, label: string) => h('figure', {},
+            h('figcaption', {}, `${label} · Drawing ${drawing + 1}`), checkPreview(p, drawing, review.swatch));
+          const baseline = p.approved[review.reference] ? 'Last approved' : 'Reference';
+          const body = h('div', {},
+            h('p', {}, p.flags[di]!),
+            review.swatch !== undefined ? h('p', { class: 'muted small' }, `${swatchName(p, review.swatch)} is highlighted in amber where it has paint.`) : null,
+            h('div', { class: 'check-compare' }, preview(review.reference, baseline), preview(di, 'Flagged')));
+          void ask('Compare fills', body, [{ label: 'Back to drawing', value: true, primary: true }], false, 'check-dialog');
+        }, 'compare') : null)),
+    ...shadowCheck(app),
     section(`Flags (${flagged.length})`, flagged.length ? list : h('p', { class: 'muted' }, 'Nothing flagged. Play the shot to check by eye too.'),
       empty.length ? h('p', { class: 'muted small' }, `${empty.length} drawing${empty.length > 1 ? 's have' : ' has'} no colour yet: ${empty.slice(0, 8).map((d) => d + 1).join(', ')}${empty.length > 8 ? '…' : ''}.`) : null),
     section('Ways to look',
@@ -189,6 +194,44 @@ function checkPanel(app: App): Node[] {
       app.view.partView ? partSelect(app) : null,
       toggle('Onion skin: see the drawing before', app.view.onion, (v) => { app.view.onion = v; app.emit('canvas'); }, 'Shortcut O')),
   ];
+}
+
+function shadowCheck(app: App): Node[] {
+  const p = app.project!, reviews = app.shadowReviews();
+  const pending = reviews.filter((s) => !s.accepted), here = reviews.filter((s) => s.at === app.ei);
+  if (!pending.length && !here.length) return [];
+  const next = pending.find((s) => s.at > app.ei) ?? pending[0];
+  const name = (s: ShadowSuggestion) => swatchName(p, s.part);
+  return [section(`Shadow suggestions (${pending.length})`,
+    ...here.map((s) => h('div', { class: 'row' },
+      h('span', {}, `${name(s)}${s.accepted ? ' · Accepted' : ''}`),
+      s.accepted ? btn('Remove accepted shadow', () => app.reviewShadow(s, false), 'undo') :
+        btn('Review shadow', async () => {
+          if (!app.shadowReviews().includes(s)) { app.emit('panel'); return; }
+          app.stop();
+          const shadowOn = p.lights.some((light) => light.id === 'shadow' && light.on);
+          const view = shadowOn ? p : { ...p, lights: p.lights.map((light) => light.id === 'shadow' ? { ...light, on: true } : light) };
+          const figure = (label: string, proposed: boolean) =>
+            h('figure', {}, h('figcaption', {}, label), compareShadow(view, s, proposed));
+          const body = h('div', {},
+            h('p', {}, `${name(s)} · from approved drawing ${p.exposures[s.from]!.drawing + 1}`),
+            !shadowOn ? h('p', { class: 'muted small' }, 'Shadow is shown here for review. Turn it on in Light to see it on the canvas.') : null,
+            h('div', { class: 'check-compare' }, figure('Current shadow', false), figure('Suggested shadow', true)));
+          const result = await ask('Review shadow', body, [
+            { label: 'Back', value: 'back' },
+            { label: 'Skip shadow', value: 'skip' },
+            { label: 'Edit in Light', value: 'edit' },
+            { label: 'Accept shadow', value: 'accept', primary: true },
+          ], 'back', 'check-dialog');
+          if (result === 'accept' || result === 'skip') app.reviewShadow(s, result === 'accept');
+          if (result === 'edit' && app.shadowReviews().includes(s)) {
+            app.lightId = 'shadow';
+            app.shape = s.shape;
+            app.part = s.part;
+            app.setMode('light');
+          }
+        }, 'compare', 'btn primary'))),
+    next && next.at !== app.ei ? btn('Next shadow suggestion', () => app.gotoExposure(next.at), 'next') : null)];
 }
 
 function partSelect(app: App): HTMLElement {
@@ -200,7 +243,62 @@ function partSelect(app: App): HTMLElement {
 
 // ---- Light
 
-function lightPanel(app: App, pointControls: HTMLElement | null): Node[] {
+function shapeGradientControls(app: App, shape: Shape, color: string): HTMLElement {
+  const grad = shape.gradient;
+  const enable = toggle('Gradient fill', !!grad, (on) => {
+    const darker = shade(color);
+    app.commitShapeGradient(shape, on ? { kind: 'linear', color2: darker === color.toLowerCase() ? '#808080' : darker, angle: 90 } : undefined);
+  });
+  if (!grad) return enable;
+
+  const end = h('input', { type: 'color', value: grad.color2, 'aria-label': 'Gradient end colour' });
+  end.addEventListener('change', () => app.commitShapeGradient(shape, { ...grad, color2: end.value }));
+  let beforeAngle: Gradient | undefined;
+  const angle = slider('Gradient angle', grad.angle, 0, 359, (value) => {
+    const current = shape.gradient;
+    if (!current || value === current.angle) return;
+    beforeAngle ??= current;
+    app.editShape(shape, { gradient: { ...current, angle: value } });
+  }, '°', () => {
+    if (beforeAngle && shape.gradient) app.commitShapeGradient(shape, shape.gradient, beforeAngle);
+    beforeAngle = undefined;
+  });
+  return h('div', {}, enable, h('div', { class: 'sw-grad' }, h('span', {}, 'End colour'), end,
+    h('select', { 'aria-label': 'Gradient shape', onchange: (e: Event) => {
+      const kind = (e.target as HTMLSelectElement).value === 'radial' ? 'radial' : 'linear';
+      app.commitShapeGradient(shape, { ...grad, kind });
+    } }, h('option', { value: 'linear', selected: grad.kind === 'linear' }, 'Straight'),
+    h('option', { value: 'radial', selected: grad.kind === 'radial' }, 'Round')),
+    grad.kind === 'linear' ? angle : null));
+}
+
+function shapeEdgeControls(app: App, shape: Shape): HTMLElement {
+  const standard = () => slider('Edge softness', shape.soft, 0, 60, (v) => app.editShape(shape, { soft: v }), ' px');
+  if (!supportsDirectionalEdge(shape)) return standard();
+  const edge = shape.directionalEdge ?? { on: false, angle: 0, distance: 24, softness: shape.soft };
+  const adjust = (label: string, key: 'angle' | 'distance' | 'softness', max: number, unit: string) => {
+    let before: DirectionalEdge | undefined;
+    return slider(label, edge[key], 0, max, (v) => {
+      const current = shape.directionalEdge;
+      if (!current?.on || current[key] === v) return;
+      before ??= current;
+      app.editShape(shape, { directionalEdge: { ...current, [key]: v } });
+    }, unit, () => {
+      if (before && shape.directionalEdge) app.commitDirectionalEdge(shape, shape.directionalEdge, before);
+      before = undefined;
+    });
+  };
+  return h('div', { role: 'group', 'aria-label': 'Shadow edge' },
+    toggle('Directional Edge', edge.on, (on) => {
+      app.commitDirectionalEdge(shape, { ...(shape.directionalEdge ?? edge), on });
+      app.emit('panel');
+    }),
+    edge.on ? h('div', {},
+      adjust('Angle', 'angle', 359, '°'), adjust('Distance', 'distance', 120, ' px'), adjust('Softness', 'softness', 60, ' px'),
+      h('p', { class: 'muted small' }, '0° extends right. 90° extends down.')) : standard());
+}
+
+function lightPanel(app: App, host: PanelHost, pointControls: HTMLElement | null): Node[] {
   const p = app.project!;
   const row = (id: LightId) => {
     const l = p.lights.find((q) => q.id === id)!;
@@ -216,10 +314,17 @@ function lightPanel(app: App, pointControls: HTMLElement | null): Node[] {
       color, on);
   };
   const l = app.light, s = app.selected;
+  const carried = s && (p.shadowSuggestions ?? []).some((q) => q.accepted && q.shape === s.id && q.at === app.ei &&
+    shadowSuggestionApplies(p, q, s));
   const main = p.lights.filter((q) => !q.more).map((q) => row(q.id));
   const more = p.lights.filter((q) => q.more).map((q) => row(q.id));
+  const snap = !l.covers && (app.tool === 'pen' || app.tool === 'corners')
+    ? h('div', { class: 'pnl-sec' }, toggle('Snap to line', host.prefs.snapToLine,
+      (snapToLine) => host.setPrefs({ snapToLine }), 'Hold Alt or Option to place a point freely.'))
+    : null;
   return [
     ...(pointControls ? [pointControls] : []),
+    ...(snap ? [snap] : []),
     section('Lights', ...main, fold('More lights', ...more)),
     section(l.name,
       slider('Strength', l.strength, 0, 100, (v) => app.editLight(l.id, { strength: v }), '%'),
@@ -231,13 +336,21 @@ function lightPanel(app: App, pointControls: HTMLElement | null): Node[] {
         h('ul', { class: 'keys' },
           h('li', {}, h('kbd', {}, 'C'), ' Circle and ', h('kbd', {}, 'R'), ' Square: drag to draw'),
           h('li', {}, h('kbd', {}, 'P'), ' Points: tap corners, then Finish'),
-          h('li', {}, h('kbd', {}, 'V'), ' Move: drag a shape on this drawing to key it')))),
+          h('li', {}, h('kbd', {}, 'V'), ' Move: drag the whole shape'),
+          h('li', {}, h('kbd', {}, 'Q'), ' Corners: select a shape, then drag a corner')))),
     s ? section(`Shape ${s.id}`,
-      slider('Edge softness', s.soft, 0, 60, (v) => app.editShape(s, { soft: v }), ' px'),
+      shapeEdgeControls(app, s),
+      s.remove ? null : shapeGradientControls(app, s, l.color),
       slider('Strength', s.strength, 0, 100, (v) => app.editShape(s, { strength: v }), '%'),
-      slider('Size', Math.round(app.placeNow(s).scale * 100), 20, 300, (v) => { const k = app.placeNow(s); app.placeShape(s, { dx: k.dx, dy: k.dy, scale: v / 100 }); }, '%'),
-      toggle('Cuts light away', s.remove, (v) => app.editShape(s, { remove: v })),
-      h('p', { class: 'muted small' }, `${s.keys.length} key${s.keys.length > 1 ? 's' : ''}. ${s.keys.some((k) => k.at === app.ei) ? 'This drawing has a key.' : 'Moving it here adds a key on this drawing.'}`),
+      slider('Size', Math.round(app.placeNow(s).scale * 100), 20, 300, (v) => app.resizeShape(s, v / 100), '%'),
+      toggle('Cuts light away', s.remove, (v) => { app.editShape(s, { remove: v }); app.emit('panel'); }),
+      h('p', { class: 'muted small' }, `${s.keys.length} key${s.keys.length > 1 ? 's' : ''}. ${s.keys.some((k) => k.at === app.ei) ? 'This drawing has a key.' : 'Moving the shape or a corner adds a key here.'}`),
+      carried ? h('p', { class: 'muted small' }, 'This drawing shows the accepted suggestion. A manual key here takes its place.') : null,
+      s.light === 'shadow' && !s.remove && s.part > 0
+        ? canCarryShadow(s, app.ei) && p.approved[app.di]
+          ? btn('Suggest shadows', () => { app.stop(); toast(app.suggestShadows()); })
+          : canCarryShadow(s, app.ei) ? h('p', { class: 'muted small' }, 'Approve this drawing in Check to suggest shadows for later drawings.') : null
+        : null,
       h('div', { class: 'row' }, btn(s.keys.some((k) => k.at === app.ei) ? 'Remove key' : 'Add key', () => toast(app.toggleKey()), 'key'), btn('Delete', () => app.deleteShape(), 'trash')))
       : h('p', { class: 'muted small pad' }, l.covers ? '' : 'Draw a shape, or click one with Move (V) to change it.'),
     section('Compare', toggle('Hide all light (before)', app.view.unlit, (v) => { app.view.unlit = v; app.emit('canvas'); }, 'Shortcut U'),

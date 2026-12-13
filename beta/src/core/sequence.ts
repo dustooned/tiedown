@@ -51,7 +51,7 @@ export function holds<T>(frames: readonly T[], same: (a: T, b: T) => boolean): {
 }
 
 /** Are two pixel buffers the same? */
-export function samePixels(a: Uint8ClampedArray, b: Uint8ClampedArray): boolean {
+export function samePixels(a: Uint8ClampedArray | Uint8Array, b: Uint8ClampedArray | Uint8Array): boolean {
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
   return true;

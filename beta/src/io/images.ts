@@ -12,6 +12,19 @@ export async function decode(blob: Blob): Promise<ImageData> {
   return x.getImageData(0, 0, c.width, c.height);
 }
 
+/** Preserve the file's pixel placement when a 2Dope plane is smaller than its drawing page. */
+export async function decodePlane(blob: Blob, w: number, h: number): Promise<ImageData> {
+  const image = await decode(blob);
+  if (image.width === w && image.height === h) return image;
+  const plane = new ImageData(w, h);
+  const bytes = Math.min(w, image.width) * 4;
+  for (let y = 0; y < Math.min(h, image.height); y++) {
+    const row = y * image.width * 4;
+    plane.data.set(image.data.subarray(row, row + bytes), y * w * 4);
+  }
+  return plane;
+}
+
 /** True when nothing in the picture is see-through (a white background, a JPG). */
 export function isOpaque(img: ImageData): boolean {
   const d = img.data;

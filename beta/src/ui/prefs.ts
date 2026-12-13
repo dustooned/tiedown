@@ -1,10 +1,10 @@
 /** Screen style and layout choices: device preferences only, never part of a shot. */
 export type ScreenStyle = 'minimal' | 'simple' | 'studio' | 'classic';
 
-export interface Prefs { style: ScreenStyle; panelLeft: boolean; labels: boolean; tourDone: boolean; background: string }
+export interface Prefs { style: ScreenStyle; panelLeft: boolean; labels: boolean; tourDone: boolean; background: string; snapToLine: boolean }
 
 const KEY = 'tiedown.prefs';
-const DEFAULTS: Prefs = { style: 'simple', panelLeft: false, labels: true, tourDone: false, background: 'white' };
+const DEFAULTS: Prefs = { style: 'simple', panelLeft: false, labels: true, tourDone: false, background: 'white', snapToLine: true };
 
 export function loadPrefs(): Prefs {
   try {
@@ -13,6 +13,7 @@ export function loadPrefs(): Prefs {
       style: ['minimal', 'simple', 'studio', 'classic'].includes(v.style) ? v.style : DEFAULTS.style,
       panelLeft: v.panelLeft === true, labels: v.labels !== false, tourDone: v.tourDone === true,
       background: typeof v.background === 'string' ? v.background : DEFAULTS.background,
+      snapToLine: v.snapToLine !== false,
     };
   } catch { return { ...DEFAULTS }; }
 }

@@ -1,5 +1,7 @@
 # TieDown
 
+Original pitch and background research for TieDown, an app that colors and lights a student's finished 2D animation without changing the line art. **This is background, not the current plan:** [TieDown-Build-Plan.md](TieDown-Build-Plan.md) is the authoritative, up-to-date plan, and it wins wherever the two disagree. See also [Klaus-Tools-Video-Notes.md](Klaus-Tools-Video-Notes.md) and [Lighting-Reference-Tutorials.md](Lighting-Reference-Tutorials.md) for the lighting-tool research behind the plan's Light step.
+
 **Project name** · 2D animation cleanup, mattes, and lighting
 
 **Intended project folder** · `E:\2026\Dev\Apps\TieDown`

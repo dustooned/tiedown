@@ -2,9 +2,8 @@
  * A TieDown shot: the student's drawings (line art they made, never changed here), the paint
  * under each line (one swatch number per pixel), the timing (holds), and the light shapes on top.
  *
- * Colour lives in swatches, not in pixels: a drawing's paint stores which swatch each pixel uses,
- * so changing a swatch recolours every drawing at once and a swatch is also a "part" that light
- * can be clipped to.
+ * A drawing's paint stores which swatch or imported fill each pixel uses. Swatches can be
+ * recolored together and are also named parts that light can be clipped to.
  */
 
 export interface Gradient { kind: 'linear' | 'radial'; color2: string; angle: number }
@@ -15,14 +14,23 @@ export interface Swatch {
   name: string;
   color: string;
   grad: Gradient | null;
+  /** Original 2Dope RGB for an imported swatch, independent of later palette edits. */
+  sourceRgb?: number;
 }
+
+/** In drawings with sourceFill, this paint byte keeps the original RGBA pixel directly. */
+export const ORIGINAL_PAINT = 255;
 
 export interface Drawing {
   id: string;
   /** The student's line art, RGBA. Read only. */
   line: ImageData;
-  /** One swatch id per pixel (0 = empty). */
+  /** 0 = empty, otherwise a swatch or ORIGINAL_PAINT when this drawing has sourceFill. */
   paint: Uint8Array;
+  /** Packed marks for hand edits and Repeat Fills, including erasures. */
+  paintOwners?: Uint8Array;
+  /** Original 2Dope paint. Keep the PNG bytes for saves and lossless export. */
+  sourceFill?: { image: ImageData; png: Blob };
   /** Bumped on every paint change (caches key on it). */
   rev: number;
 }
@@ -47,8 +55,23 @@ export interface Light {
   more: boolean;
 }
 
-/** Where a shape sits on one exposure. Keys sit on drawings, never between them. */
-export interface Key { at: number; dx: number; dy: number; scale: number }
+/** A pose on one exposure. Corner offsets are in shape pixels, before scale and translation. */
+export interface Key {
+  at: number;
+  dx: number;
+  dy: number;
+  scale: number;
+  corners?: readonly (readonly [number, number])[];
+}
+
+export interface DirectionalEdge {
+  on: boolean;
+  /** Clockwise degrees from right. */
+  angle: number;
+  /** Maximum offset and blur radius in drawing pixels. */
+  distance: number;
+  softness: number;
+}
 
 export interface Shape {
   id: number;
@@ -59,6 +82,9 @@ export interface Shape {
   pts: [number, number][];
   /** Edge softness in pixels, 0 = hard. */
   soft: number;
+  directionalEdge?: DirectionalEdge;
+  /** Two colours across the posed shape, starting with the light's colour. */
+  gradient?: Gradient;
   /** 0..100, multiplies the light's strength. */
   strength: number;
   /** A remove shape cuts the light away instead of adding it. */
@@ -66,8 +92,32 @@ export interface Shape {
   keys: Key[];
 }
 
+export function supportsDirectionalEdge(shape: Shape): boolean {
+  return shape.light === 'shadow' && !shape.remove && shape.part > 0;
+}
+
 /** A fill the student made, kept so it can be repeated on later drawings. */
-export interface Seed { x: number; y: number; swatch: number; area: number }
+export interface Seed { x: number; y: number; swatch: number; area: number; repeated?: true }
+
+export interface FillReview {
+  swatch: number;
+  reference: number;
+}
+
+export interface ShadowSuggestion {
+  shape: number;
+  part: number;
+  from: number;
+  at: number;
+  anchor: number;
+  points: [number, number][];
+  accepted?: true;
+}
+
+export interface ReferenceImage {
+  name: string;
+  image: Blob;
+}
 
 export interface Project {
   name: string;
@@ -79,10 +129,15 @@ export interface Project {
   swatches: Swatch[];
   lights: Light[];
   shapes: Shape[];
+  shadowSuggestions?: ShadowSuggestion[];
+  /** An independent viewing and color-sampling image, excluded from artwork exports. */
+  reference?: ReferenceImage;
   /** Fills made on each drawing, by drawing index. */
   seeds: Record<number, Seed[]>;
   /** Drawings that need a look, by drawing index, with the reason. */
   flags: Record<number, string>;
+  /** Part and comparison drawing for flags recorded by Repeat Fills. */
+  fillReview?: Record<number, FillReview>;
   /** Drawings the student approved: carrying fills never changes them. */
   approved: Record<number, true>;
   /** Playback and export range, 1-based inclusive frames. */
@@ -162,8 +217,18 @@ export function placeAt(keys: readonly Key[], at: number): Key {
   for (let i = 0; i < k.length - 1; i++) {
     const a = k[i]!, b = k[i + 1]!;
     if (at < b.at) {
+      if (at === a.at) return { ...a };
       const t = (at - a.at) / (b.at - a.at);
-      return { at, dx: a.dx + (b.dx - a.dx) * t, dy: a.dy + (b.dy - a.dy) * t, scale: a.scale + (b.scale - a.scale) * t };
+      const lerp = (from: number, to: number) => from + (to - from) * t;
+      const pose: Key = { at, dx: lerp(a.dx, b.dx), dy: lerp(a.dy, b.dy), scale: lerp(a.scale, b.scale) };
+      const count = Math.max(a.corners?.length ?? 0, b.corners?.length ?? 0);
+      if (count) {
+        pose.corners = Array.from({ length: count }, (_, index) => {
+          const start = a.corners?.[index], end = b.corners?.[index];
+          return [lerp(start?.[0] ?? 0, end?.[0] ?? 0), lerp(start?.[1] ?? 0, end?.[1] ?? 0)];
+        });
+      }
+      return pose;
     }
   }
   return { ...k[k.length - 1]!, at };
@@ -176,13 +241,27 @@ export function setKey(shape: Shape, key: Key): void {
   shape.keys.sort((a, b) => a.at - b.at);
 }
 
-/** A shape's outline placed on an exposure: moved and scaled about its own centre. */
+/** Move one corner in drawing pixels while leaving the rest of the pose intact. */
+export function moveCorner(shape: Shape, pose: Key, corner: number, dx: number, dy: number): Key {
+  const corners = shape.pts.map((_, index): readonly [number, number] => {
+    const offset = pose.corners?.[index] ?? [0, 0];
+    if (index !== corner) return offset;
+    return [offset[0] + dx / pose.scale, offset[1] + dy / pose.scale];
+  });
+  return { ...pose, corners };
+}
+
+/** Deform the outline, then move and scale it around the base shape's centre. */
 export function placedPoints(shape: Shape, at: number): [number, number][] {
   const k = placeAt(shape.keys, at);
   let cx = 0, cy = 0;
   for (const [x, y] of shape.pts) { cx += x; cy += y; }
   cx /= shape.pts.length || 1; cy /= shape.pts.length || 1;
-  return shape.pts.map(([x, y]) => [cx + (x - cx) * k.scale + k.dx, cy + (y - cy) * k.scale + k.dy]);
+  return shape.pts.map(([x, y], index) => {
+    const corner = k.corners?.[index];
+    return [cx + (x - cx + (corner?.[0] ?? 0)) * k.scale + k.dx,
+      cy + (y - cy + (corner?.[1] ?? 0)) * k.scale + k.dy];
+  });
 }
 
 export function circlePoints(cx: number, cy: number, r: number, n = 32): [number, number][] {
@@ -201,6 +280,7 @@ export function swatchName(p: Project, id: number): string {
 }
 
 export function nextSwatchId(p: Project): number {
-  for (let i = 1; i < 256; i++) if (!p.swatches.some((s) => s.id === i)) return i;
+  const end = p.drawings.some((d) => d.sourceFill) ? ORIGINAL_PAINT : 256;
+  for (let i = 1; i < end; i++) if (!p.swatches.some((s) => s.id === i)) return i;
   return 0;
 }

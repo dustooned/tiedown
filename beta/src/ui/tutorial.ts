@@ -13,7 +13,7 @@ export const TOUR: Card[] = [
   { art: 'openStep', title: '1  Open', text: 'Open a .2dope file, a folder of numbered pictures, or a ZIP of them. Repeated pictures become holds, so you colour each drawing once. A white background is lifted off so the lines can be filled.', try: 'Drop files anywhere, or use Open a shot.' },
   { art: 'fillStep', title: '2  Fill', text: 'Pick a swatch and click inside a shape. The colour goes a little under the line, so no white edge is left. Fill one drawing, then press "Repeat fills on later drawings".', try: 'Keys: F fill, L lasso, B brush, 1 to 9 swatches.' },
   { art: 'checkStep', title: '3  Check', text: 'Play the shot. TieDown flags drawings where a part grew, shrank or went missing. Fix them, then press "Looks right" so they are never changed again.', try: 'Grey view shows light and dark only.' },
-  { art: 'lightStep', title: '4  Light', text: 'The lit side first, then shadow. Pick the part a shadow falls on and draw it: a circle, a square or points. It stays inside that part. Move it on later drawings to add keys.', try: 'Keys: C circle, R square, P points, V move, K key.' },
+  { art: 'lightStep', title: '4  Light', text: 'Pick the part a shadow falls on and draw it. On a later drawing, move the shape or drag a corner to key a new pose.', try: 'Use Move (V) for the whole shape or Corners (Q) to reshape it.' },
   { art: 'sendStep', title: '5  Send', text: 'Export line, colour and every light as separate picture sequences with matching numbers, and save the .tiedown project to keep every shape editable.', try: 'Keep both: your original file and the .tiedown project.' },
 ];
 

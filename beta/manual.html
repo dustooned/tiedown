@@ -16,6 +16,7 @@
         <a href="#open">1 Open</a>
         <a href="#fill">2 Fill</a>
         <a class="sub" href="#swatches">Swatches and parts</a>
+        <a class="sub" href="#reference">View Reference</a>
         <a class="sub" href="#repeat">Repeating fills</a>
         <a href="#check">3 Check</a>
         <a href="#light">4 Light</a>
@@ -46,7 +47,7 @@
         <p>Press <em>Open a shot</em>, or drop files anywhere on the window. TieDown opens:</p>
         <table>
           <tr><th>What</th><th>What happens</th></tr>
-          <tr><td><b>.2dope</b> from 2Dope</td><td>You pick the drawings layer with the character line art. Its timing comes across exactly, and any colour already painted in 2Dope becomes swatches.</td></tr>
+          <tr><td><b>.2dope</b> from 2Dope</td><td>You pick the drawings layer with the character line art. Its timing and existing paint come across, including gradients and soft edges. TieDown links up to 24 imported colours to editable swatches.</td></tr>
           <tr><td><b>Numbered pictures</b> (PNG, JPG, WebP)</td><td>Select them all. They are sorted by the number in the name (<code>walk_2</code> before <code>walk_10</code>). Missing numbers are reported before anything opens.</td></tr>
           <tr><td><b>A ZIP</b> of pictures</td><td>Opened in place. Hidden system files are skipped. If the ZIP has a <code>lines</code> folder, that folder is used.</td></tr>
           <tr><td><b>.tiedown</b> project</td><td>Everything comes back: swatches, fills, shapes, keys, flags and approvals.</td></tr>
@@ -69,14 +70,19 @@
         <p><b>Leaks.</b> If colour runs out through a small break in the line, open <em>More fill settings</em> and raise <em>Close gaps up to</em>. The gap is closed for the fill only; your line stays as it is.</p>
 
         <h3 id="swatches">Swatches and parts</h3>
-        <p>Colour is stored as swatches, not pixels. Change a swatch's colour and every drawing that uses it changes at once. Rename swatches after the parts they paint (Skin, Hair, Coat): those names are what lights use later to stay inside a part. Press <kbd>1</kbd> to <kbd>9</kbd> to choose a swatch. <em>From concept art</em> reads a picture and adds its strongest colours as swatches. The <span data-icon="gradient"></span> button gives a swatch a straight or round gradient across each part.</p>
+        <p>Change a swatch's colour and every drawing that uses it changes at once. Paint imported from 2Dope also keeps colours and transparency outside the initial swatches. Use <em>Pick</em> to make a swatch from another imported colour. Rename swatches after the parts they paint (Skin, Hair, Coat): those names are what lights use later to stay inside a part. Press <kbd>1</kbd> to <kbd>9</kbd> to choose a swatch. The <span data-icon="gradient"></span> button gives a swatch a straight or round gradient across each part.</p>
+
+        <h3 id="reference">View Reference</h3>
+        <p>In Fill or Light, use <em>View Reference</em> on the tool rail. Choose or drop one PNG, JPG or WebP in the Reference panel. Use Fit, 2× or 4×, then drag the zoomed image to pan. On smaller screens, drag the panel title to move it out of the way.</p>
+        <p>Use the reference eyedropper to tap a colour, or press <em>Suggest Swatches</em> to add a short palette. Opening the reference keeps your current palette. The image travels with the <code>.tiedown</code> save and stays out of PNG exports and the returned 2Dope precomp.</p>
 
         <h3 id="repeat">Repeating fills</h3>
-        <p>Fill one drawing completely, then press <em>Repeat fills on later drawings</em>. TieDown clicks the same spots on every later drawing. Where a part is missing, or grows or shrinks by more than about a third, the drawing is flagged for Check. Drawings you approved are never changed.</p>
+        <p>Fill one drawing, then press <em>Repeat fills on later drawings</em>. TieDown looks for the same parts on following drawings. Running Repeat again revises its own fills and preserves hand edits, erasures and approved drawings. Check compares against your last approved drawing, using the starting drawing until there is an approval.</p>
+        <p>Projects saved before TieDown began tracking hand edits keep their existing paint. If you need an old empty area to stay clear, run the eraser over it once before repeating fills.</p>
 
         <h2 id="check"><span data-icon="check"></span> 3 Check</h2>
         <span data-art="checkStep"></span>
-        <p>Play the shot with <kbd>Space</kbd> and watch for flicker. Then work through the flags: each says what changed (for example <em>Hair grew by 60%</em>). Fix the drawing with the fill tools, then press <em>Looks right</em> to approve it and jump to the next flag.</p>
+        <p>Play the shot with <kbd>Space</kbd> and watch for flicker. Work through the flags and use <em>Compare</em> to see the reference and flagged drawing side by side, with the flagged part in amber. Fix the drawing with the fill tools, then press <em>Looks right</em> to approve it and jump to the next flag.</p>
         <ul>
           <li><b>Grey</b> (<kbd>G</kbd>) hides colour so you only judge light and dark, the way painters check values.</li>
           <li><b>Part view</b> shows the lines in blue and one part in white on black, so a missed corner stands out.</li>
@@ -100,16 +106,26 @@
         <h3 id="shapes">Shapes and parts</h3>
         <p>Choose a light and the part it stays inside (<em>Stays inside</em>). Drag with <kbd>C</kbd> for a circle or <kbd>R</kbd> for a square. Choose <kbd>P</kbd> for a custom shape and tap or click at least three corners. The point limit starts at eight. Choose 4, 6, 8 or 12 in <em>Custom shape</em>. Tap <em>Finish</em>, tap the first point again, or press <kbd>Enter</kbd> to close. Use <em>Remove last point</em> or <kbd>Backspace</kbd> to fix a point before closing.</p>
         <p>The shape is clipped to its part, so a shadow on the face stays off the collar even when the outline crosses the line. Choose <em>Cut away</em> before drawing to make a shape that removes light.</p>
+        <p><b>Snap to line.</b> With Points or Corners, a teal ring shows where a nearby drawn line will catch the corner. Hold <kbd>Alt</kbd> or <kbd>Option</kbd> for free placement on a computer, or turn off <em>Snap to line</em> in Light on any device.</p>
         <p>Each shape has its own <b>edge softness</b> (0 is a hard cel edge) and <b>strength</b>. The light itself has an overall strength and colour.</p>
+        <h3 id="directional-edge">Directional Edge</h3>
+        <p>For a Shadow shape clipped to a named part, select the shape and turn on <em>Directional Edge</em>. Set <em>Angle</em> to aim the taper (0° right, 90° down), <em>Distance</em> for how far it extends, and <em>Softness</em> for how gradually it fades. Distance and Softness use drawing pixels. Turn Directional Edge off to return to the shape's regular edge softness. TieDown clips the finished taper to the part.</p>
+        <h3 id="light-gradient">Gradient fill</h3>
+        <p>Select a light shape and turn on <em>Gradient fill</em>. The light's colour is the first stop. Pick an end colour, then choose <em>Straight</em> or <em>Round</em>. Set the angle for a straight gradient (0° right, 90° down). The gradient follows the shape, and the soft edge stays inside the selected part. You can see it while playing in Light or Check and in the PNG layers from Send.</p>
 
         <h3 id="keys">Keys</h3>
-        <p>Keys sit on drawings, never between them, so light only moves when the drawing changes, the way the drawing itself moves. With Move (<kbd>V</kbd>), drag a shape on any drawing: that adds a key there. Between keys the shape slides smoothly from one place to the next. Press <kbd>K</kbd> to add or remove a key on the current drawing. In the timeline, drag a <span data-icon="key"></span> key to another drawing.</p>
+        <p>Keys sit on drawings, so the shadow holds for as long as the drawing does. Use <em>Move</em> (<kbd>V</kbd>) to drag the whole shape. Use <em>Corners</em> (<kbd>Q</kbd>), select a shape, and drag a handle to change its outline. A finished drag sets a key on the current drawing. Between keys, TieDown moves each corner toward its position on the next pose. Press <kbd>Esc</kbd> during a drag to cancel it.</p>
+        <p>Press <kbd>K</kbd> to add or remove a key on the current drawing. In the timeline, drag a <span data-icon="key"></span> key to another drawing.</p>
         <div class="tip"><b>Compare.</b> <em>Before</em> (<kbd>U</kbd>) hides all light so you can flip between flat and lit.</div>
+        <h3 id="suggest-shadows">Suggest shadows</h3>
+        <p>Choose a named part before you draw a Shadow shape. At that shape's last key, approve the drawing in Check. Return to Light, select the shape, and choose <em>Suggest shadows</em>. TieDown follows the part on later unapproved drawings, and Check shows the current and suggested shadows side by side.</p>
+        <p>Accept, skip, or choose <em>Edit in Light</em> to position the shape by hand. Accepting changes the shadow for that held drawing. The original keys, ink and fills stay editable. A manual key at the target takes priority. Pending suggestions stay in your saved project. Exports use the accepted shadows.</p>
 
         <h2 id="send"><span data-icon="send"></span> 5 Send</h2>
         <span data-art="sendStep"></span>
         <p>Choose which layers to export and the frame range, then press <em>PNG layers (ZIP)</em>. Inside you get a folder per layer (line, colour, each light) with matching frame numbers, an optional combined folder, and a <code>README.txt</code> listing the stacking order, blend modes and opacities for your editor or compositor.</p>
         <p>Press <em>Save project</em> (<kbd>Ctrl</kbd>+<kbd>S</kbd>) to keep a <code>.tiedown</code> file. Keep it next to your original <code>.2dope</code> or pictures: the original holds the drawing, the project holds colour and light. TieDown also autosaves every minute to this browser.</p>
+        <p>Projects with newer features, including shadow suggestions, Directional Edge, and light-shape gradients, need a TieDown version that supports them. Older <code>.tiedown</code> files open with the colour and lighting they were saved with.</p>
         <p><b>Back to 2Dope.</b> For a shot opened from a <code>.2dope</code>, this downloads a separate copy with a TieDown precomp above the original drawing layer. The precomp holds Line, Color and Shadow over the whole imported layer. Use their switches to control what is visible when you open the copy. If you reopened a TieDown project, choose the original <code>.2dope</code> when prompted.</p>
         <div class="tip warn"><b>Coming next.</b> MP4 export and video import are planned for the next betas.</div>
 
@@ -131,7 +147,7 @@
           <tr><td><kbd>←</kbd> <kbd>→</kbd></td><td>Previous and next frame</td></tr>
           <tr><td><kbd>1</kbd>–<kbd>9</kbd></td><td>Choose a swatch (Fill and Check)</td></tr>
           <tr><td><kbd>F</kbd> <kbd>L</kbd> <kbd>B</kbd> <kbd>E</kbd> <kbd>I</kbd></td><td>Fill, Lasso, Brush, Eraser, Pick</td></tr>
-          <tr><td><kbd>V</kbd> <kbd>P</kbd> <kbd>C</kbd> <kbd>R</kbd></td><td>Move, Points, Circle, Square (Light)</td></tr>
+          <tr><td><kbd>V</kbd> <kbd>Q</kbd> <kbd>P</kbd> <kbd>C</kbd> <kbd>R</kbd></td><td>Move, Corners, Points, Circle, Square (Light)</td></tr>
           <tr><td><kbd>K</kbd></td><td>Add or remove a key</td></tr>
           <tr><td><kbd>G</kbd> <kbd>O</kbd> <kbd>U</kbd></td><td>Grey, Onion skin, Before</td></tr>
           <tr><td><kbd>H</kbd></td><td>Hand: drag to move the view. Middle or right drag also works; the wheel zooms.</td></tr>

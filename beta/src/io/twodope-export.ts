@@ -1,5 +1,6 @@
 import { BlobReader, BlobWriter, TextReader, ZipWriter } from '@zip.js/zip.js';
 import { totalFrames, type Project } from '../core/project';
+import { preservesSourceFill } from '../core/paint';
 import { colorLayer, lightLayer } from '../render/render';
 import type { ExportChoice } from './exportpng';
 import type { LayerFile, TwoDopeFile } from './twodope';
@@ -133,9 +134,9 @@ export async function exportTwoDope(
     await zip.add(name, new BlobReader(blob), { level: 0 });
   }
   const colorDrawings = new Map<number, string>();
-  const addDrawing = async (part: string, i: number, canvas: HTMLCanvasElement | null) => {
+  const addDrawing = async (part: string, i: number, canvas: HTMLCanvasElement | null, original: string | null = null) => {
     const id = `${prefix}-${part}-${i}`;
-    const fill = canvas ? `assets/${id}.png` : null;
+    const fill = original ?? (canvas ? `assets/${id}.png` : null);
     const num = celNumber();
     if (canvas && fill) await zip.add(fill, new BlobReader(await png(canvas)), { level: 0 });
     file.drawings[id] = { num, line: null, fill, vectors: [] };
@@ -146,10 +147,13 @@ export async function exportTwoDope(
     onProgress?.(done++, progressTotal);
     let base = colorDrawings.get(exposure.drawing);
     if (!base) {
-      base = await addDrawing('color', exposure.drawing, colorLayer(p, exposure.drawing));
+      const drawing = p.drawings[exposure.drawing]!;
+      const original = preservesSourceFill(drawing, p.swatches) ? file.drawings[drawing.id]?.fill ?? null : null;
+      base = await addDrawing('color', exposure.drawing, original ? null : colorLayer(p, exposure.drawing), original);
       colorDrawings.set(exposure.drawing, base);
     }
-    const matte = shadow ? lightLayer(p, i, shadow) : null;
+    // The 2Dope clipping group applies the color plane's opacity when it draws these passes.
+    const matte = shadow ? lightLayer(p, i, shadow, false) : null;
     const shade = matte ? await addDrawing('shadow', i + 1, matte) : (emptyShadow ??= await addDrawing('shadow', 0, null));
     color.exposures!.push({ drawing: base, length: exposure.length });
     dark.exposures!.push({ drawing: shade, length: exposure.length });

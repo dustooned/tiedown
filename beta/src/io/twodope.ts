@@ -2,8 +2,9 @@
  * Reading one drawings layer from a 2Dope project (.2dope, a ZIP with project.json and assets).
  */
 import type { FileEntry } from '@zip.js/zip.js';
-import { newProject, nextSwatchId, type Drawing, type Project } from '../core/project';
-import { decode, toHex } from './images';
+import { newProject, nextSwatchId, ORIGINAL_PAINT, type Drawing, type Project } from '../core/project';
+import { pixelRgb } from '../core/paint';
+import { decodePlane } from './images';
 import { compFrames, layerTiming, type LayerTiming } from './twodope-timing';
 import { entryBlob, entryBytes, shownName } from './zipread';
 
@@ -78,7 +79,7 @@ export async function readTwoDope(entries: FileEntry[], complete = true): Promis
   return { file, entries: map, layers, archiveKey: archiveKey(map), complete: complete && map.size === entries.length };
 }
 
-/** One layer of a 2Dope file as a TieDown shot. Colour already painted in 2Dope becomes swatches. */
+/** One drawings layer as a TieDown shot, with a linked palette and the original paint. */
 export async function layerToProject(src: TwoDopeFile, layerId: string, fileName: string, onProgress?: (done: number, all: number) => void): Promise<Project> {
   const { file, entries } = src;
   const main = file.comps[file.main]!;
@@ -91,28 +92,37 @@ export async function layerToProject(src: TwoDopeFile, layerId: string, fileName
   p.swatches = [];
   p.source = { kind: '2dope', name: fileName, twoDope: { layerId, firstFrame, archiveKey: src.archiveKey } };
   const order = [...new Set(holds.map((e) => e.drawing))];
-  const colors = new Map<string, number>();
+  const colors = new Map<number, number>();
   let vectors = 0;
   for (let i = 0; i < order.length; i++) {
     onProgress?.(i, order.length);
     const df = file.drawings[order[i]!];
     if (df?.vectors?.length) vectors++;
-    const line = df?.line ? await image(entries, df.line, w, h) : new ImageData(w, h);
+    const lineEntry = df?.line ? entries.get(df.line) : undefined;
+    const line = lineEntry ? await decodePlane(await entryBlob(lineEntry), w, h) : new ImageData(w, h);
     const paint = new Uint8Array(w * h);
+    let sourceFill: Drawing['sourceFill'];
     if (df?.fill) {
-      const fill = await image(entries, df.fill, w, h);
+      const entry = entries.get(df.fill);
+      if (!entry) throw new Error('A colour picture is missing from the 2Dope file.');
+      const png = await entryBlob(entry);
+      const image = await decodePlane(png, w, h);
+      sourceFill = { image, png };
+      const data = image.data;
       for (let j = 0; j < paint.length; j++) {
-        if (fill.data[j * 4 + 3]! < 128) continue;
-        const c = toHex([fill.data[j * 4]!, fill.data[j * 4 + 1]!, fill.data[j * 4 + 2]!]);
-        let id = colors.get(c);
-        if (id === undefined) {
-          id = colors.size < 24 ? nextSwatchId(p) : 0;
-          if (id) { p.swatches.push({ id, name: `Color ${id}`, color: c, grad: null }); colors.set(c, id); }
+        const offset = j * 4, alpha = data[offset + 3]!;
+        if (!alpha) continue;
+        const rgb = pixelRgb(data, offset);
+        let id = colors.get(rgb);
+        if (id === undefined && alpha >= 128 && colors.size < 24) {
+          id = nextSwatchId(p);
+          p.swatches.push({ id, name: `Color ${id}`, color: `#${rgb.toString(16).padStart(6, '0')}`, grad: null, sourceRgb: rgb });
+          colors.set(rgb, id);
         }
-        if (id) paint[j] = id;
+        paint[j] = id ?? ORIGINAL_PAINT;
       }
     }
-    const d: Drawing = { id: order[i]!, line, paint, rev: 0 };
+    const d: Drawing = { id: order[i]!, line, paint, sourceFill, rev: 0 };
     p.drawings.push(d);
   }
   const drawingIndices = new Map(order.map((id, i) => [id, i]));
@@ -121,22 +131,6 @@ export async function layerToProject(src: TwoDopeFile, layerId: string, fileName
   if (!p.swatches.length) p.swatches = newProject('', 1, 1).swatches;
   const notes: string[] = [];
   if (vectors) notes.push(`${vectors} drawing${vectors > 1 ? 's have' : ' has'} vector lines, which this beta does not show yet`);
-  if (colors.size >= 24) notes.push('only the first 24 colours became swatches');
   if (notes.length) p.source.note = notes.join('; ') + '.';
   return p;
-}
-
-async function image(entries: Map<string, FileEntry>, path: string, w: number, h: number): Promise<ImageData> {
-  const e = entries.get(path);
-  if (!e) return new ImageData(w, h);
-  const img = await decode(await entryBlob(e));
-  if (img.width === w && img.height === h) return img;
-  const c = document.createElement('canvas');
-  c.width = w; c.height = h;
-  const x = c.getContext('2d', { willReadFrequently: true })!;
-  const src = document.createElement('canvas');
-  src.width = img.width; src.height = img.height;
-  src.getContext('2d')!.putImageData(img, 0, 0);
-  x.drawImage(src, 0, 0);
-  return x.getImageData(0, 0, w, h);
 }

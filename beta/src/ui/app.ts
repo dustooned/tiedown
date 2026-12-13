@@ -2,30 +2,47 @@
  * The open shot and everything the student can do to it. No layout here: the workspace draws the
  * screen and calls these methods; every change goes through History so it can be undone.
  */
-import { compareDrawings, sizeChange } from '../core/check';
+import { areas, comparePartAreas } from '../core/check';
 import { detectDevice, type DeviceInfo } from '../core/device';
+import { HAND_PAINT, paintOwner, paintOwners, setPaintOwner } from '../core/fill-ownership';
 import { History } from '../core/history';
+import { hexRgb, pixelRgb } from '../core/paint';
+import { samePixels } from '../core/sequence';
 import {
-  circlePoints, exposureAt, exposureStarts, holdsLocked, nextSwatchId, placeAt, placedPoints, setKey, squarePoints, swatchName, totalFrames,
-  type Key, type LightId, type Project, type Shape,
+  circlePoints, exposureAt, exposureStarts, holdsLocked, nextSwatchId, ORIGINAL_PAINT, placeAt, placedPoints, setKey, squarePoints, swatchName, totalFrames,
+  type DirectionalEdge, type FillReview, type Gradient, type Key, type LightId, type Project, type ReferenceImage, type Seed, type ShadowSuggestion, type Shape, type Swatch,
 } from '../core/project';
+import { canCarryShadow, shadowSuggestionApplies, warpShadows } from '../core/shadow-transfer';
 import { DEFAULT_FILL, fillFrom, polygonMask, prepareFill, type FillMap, type FillOptions } from '../fill/fill';
+import { repeatDrawing } from '../fill/repeat';
 import { clearCache } from '../render/render';
 
 export type Mode = 'open' | 'fill' | 'check' | 'light' | 'send';
-export type Tool = 'fill' | 'lasso' | 'brush' | 'eraser' | 'picker' | 'edit' | 'pen' | 'circle' | 'square';
+export type Tool = 'fill' | 'lasso' | 'brush' | 'eraser' | 'picker' | 'edit' | 'corners' | 'pen' | 'circle' | 'square';
 
 export const MODE_TOOLS: Record<Mode, Tool[]> = {
   open: [],
   fill: ['fill', 'lasso', 'brush', 'eraser', 'picker'],
   check: ['fill', 'brush', 'eraser', 'picker'],
-  light: ['edit', 'pen', 'circle', 'square'],
+  light: ['edit', 'corners', 'pen', 'circle', 'square'],
   send: [],
 };
 
 export interface View { onion: boolean; grey: boolean; partView: boolean; unlit: boolean }
 
 type Listener = (what: 'all' | 'frame' | 'canvas' | 'panel' | 'timeline') => void;
+interface RepeatState {
+  paint: Uint8Array;
+  owners?: Uint8Array;
+  seeds?: Seed[];
+  flag?: string;
+  review?: FillReview;
+}
+
+function replaceEntry<T>(record: Record<number, T>, i: number, value: T | undefined): void {
+  if (value === undefined) delete record[i];
+  else record[i] = value;
+}
 
 export class App {
   project: Project | null = null;
@@ -131,17 +148,37 @@ export class App {
   }
   setFillOptions(o: Partial<FillOptions>): void { this.fillOpts = { ...this.fillOpts, ...o }; this.maps.clear(); }
 
-  /** Change paint pixels, remembering the old values for undo. */
-  private paintPixels(di: number, idx: number[] | Int32Array, value: number, label: string): number {
+  /** Mark a deliberate edit, even when an eraser clears an area that is already empty. */
+  private paintPixels(di: number, idx: number[] | Int32Array, value: number, label: string, seed?: Seed): void {
     const p = this.project!, d = p.drawings[di]!;
     const changed: number[] = [], old: number[] = [];
-    for (const i of idx) if (d.paint[i] !== value) { changed.push(i); old.push(d.paint[i]!); d.paint[i] = value; }
-    if (!changed.length) return 0;
-    d.rev++;
-    const restore = (vals: (i: number) => number) => { for (let k = 0; k < changed.length; k++) d.paint[changed[k]!] = vals(k); d.rev++; this.touch(); };
-    this.history.push({ label, undo: () => restore((k) => old[k]!), redo: () => restore(() => value) });
-    this.touch();
-    return changed.length;
+    const hadOwners = !!d.paintOwners;
+    for (const i of idx) {
+      const owner = paintOwner(d.paintOwners, i);
+      if (d.paint[i] === value && owner === HAND_PAINT) continue;
+      changed.push(i);
+      old.push(d.paint[i]! | (owner << 8));
+    }
+    const previousSeeds = p.seeds[di];
+    const hasSeed = seed && previousSeeds?.some((s) => !s.repeated && s.swatch === seed.swatch && Math.hypot(s.x - seed.x, s.y - seed.y) < 4);
+    if (!changed.length && (!seed || hasSeed)) return;
+    const seeds = seed ? [...(previousSeeds ?? []).filter((s) => Math.hypot(s.x - seed.x, s.y - seed.y) >= 4), seed] : previousSeeds;
+    const apply = (edited: boolean) => {
+      if (changed.length) {
+        const owners = d.paintOwners ??= paintOwners(d.paint.length);
+        for (const [k, i] of changed.entries()) {
+          d.paint[i] = edited ? value : old[k]! & 255;
+          setPaintOwner(owners, i, edited ? HAND_PAINT : old[k]! >> 8);
+        }
+        if (!edited && !hadOwners) d.paintOwners = undefined;
+        d.rev++;
+      }
+      if (seed) replaceEntry(p.seeds, di, edited ? seeds : previousSeeds);
+      this.touch();
+      if (seed) this.emit('panel');
+    };
+    apply(true);
+    this.history.push({ label, undo: () => apply(false), redo: () => apply(true) });
   }
 
   private touch(): void { this.dirty = true; this.emit('canvas'); this.emit('timeline'); }
@@ -154,16 +191,17 @@ export class App {
     const r = fillFrom(this.mapFor(di), Math.floor(x), Math.floor(y), exact);
     if (!r) return false;
     const idx: number[] = [];
-    for (let yy = r.y0; yy <= r.y1; yy++) for (let xx = r.x0; xx <= r.x1; xx++) { const i = yy * p.width + xx; if (r.mask[i]) idx.push(i); }
-    const n = this.paintPixels(di, idx, this.swatch, `Fill ${swatchName(p, this.swatch)}`);
-    if (n) {
-      const seeds = (p.seeds[di] ??= []);
-      const near = seeds.findIndex((s) => Math.hypot(s.x - x, s.y - y) < 4);
-      const seed = { x: Math.floor(x), y: Math.floor(y), swatch: this.swatch, area: r.count };
-      if (near >= 0) seeds[near] = seed; else seeds.push(seed);
-      this.emit('panel');
+    let nearest = Infinity;
+    const seed = { x: Math.floor(x), y: Math.floor(y), swatch: this.swatch, area: r.count };
+    for (let yy = r.y0; yy <= r.y1; yy++) for (let xx = r.x0; xx <= r.x1; xx++) {
+      const i = yy * p.width + xx;
+      if (!r.mask[i]) continue;
+      idx.push(i);
+      const distance = (xx - x) ** 2 + (yy - y) ** 2;
+      if (distance < nearest) { nearest = distance; seed.x = xx; seed.y = yy; }
     }
-    return n > 0;
+    this.paintPixels(di, idx, this.swatch, `Fill ${swatchName(p, this.swatch)}`, seed);
+    return true;
   }
 
   /** Paint inside a loop: Shift adds the current swatch, Alt clears. */
@@ -196,111 +234,145 @@ export class App {
     this.paintPixels(this.di, [...hit], erase ? 0 : this.swatch, erase ? 'Erase' : 'Brush');
   }
 
-  /** The swatch under a point (0 = none). */
+  /** Pick an existing swatch, or make one from preserved paint that has no swatch yet. */
   swatchAt(x: number, y: number): number {
     const p = this.project;
     if (!p) return 0;
-    return p.drawings[this.di]!.paint[Math.floor(y) * p.width + Math.floor(x)] ?? 0;
+    const px = Math.floor(x), py = Math.floor(y);
+    if (px < 0 || px >= p.width || py < 0 || py >= p.height) return 0;
+    const d = p.drawings[this.di]!, offset = py * p.width + px;
+    const id = d.paint[offset] ?? 0;
+    if (id !== ORIGINAL_PAINT || !d.sourceFill) return id;
+    const rgb = pixelRgb(d.sourceFill.image.data, offset * 4);
+    return p.swatches.find((s) => hexRgb(s.color) === rgb)?.id ?? this.addSwatch(`#${rgb.toString(16).padStart(6, '0')}`);
   }
 
-  /**
-   * Repeat this drawing's fills on every later drawing that is not approved, and flag the ones
-   * where a part was not found or changed size a lot. Returns how many drawings were filled and flagged.
-   */
-  carryFills(): { filled: number; flagged: number } {
+  activeFillSeeds(di: number): Seed[] {
+    const p = this.project!, paint = p.drawings[di]!.paint;
+    return (p.seeds[di] ?? []).filter((s) => paint[s.y * p.width + s.x] === s.swatch);
+  }
+
+  /** Find the most recent approval in timeline order, including on held or reused drawings. */
+  private approvedBefore(end: number): number | null {
+    const p = this.project!;
+    for (let i = end - 1; i >= 0; i--) {
+      const di = p.exposures[i]!.drawing;
+      if (p.approved[di]) return di;
+    }
+    return null;
+  }
+
+  reviewFor(di = this.di): { reference: number; swatch?: number } | null {
+    const p = this.project!;
+    if (!p.flags[di]) return null;
+    const stored = p.fillReview?.[di];
+    if (stored && p.drawings[stored.reference]) return stored;
+    // Older projects recorded the message only.
+    const near = this.approvedBefore(this.ei) ?? p.exposures[this.ei - 1]?.drawing;
+    return near !== undefined && near !== di ? { reference: near } : null;
+  }
+
+  /** Repeat forward once per drawing, and use approvals as checkpoints. */
+  carryFills(): { processed: number; flagged: number } {
     const p = this.project;
-    if (!p) return { filled: 0, flagged: 0 };
-    const from = this.di, src = p.drawings[from]!.paint;
-    // only fills still showing on this drawing (an undone or erased fill is not repeated)
-    const seeds = (p.seeds[from] ?? []).filter((s) => src[s.y * p.width + s.x] === s.swatch);
-    p.seeds[from] = seeds;
-    if (!seeds.length) return { filled: 0, flagged: 0 };
-    const order = [...new Set(p.exposures.map((e) => e.drawing))];
-    const later = order.slice(order.indexOf(from) + 1).filter((d) => !p.approved[d]);
-    const before = new Map(later.map((d) => [d, p.drawings[d]!.paint.slice()] as const));
-    const oldFlags = { ...p.flags };
-    let filled = 0, flagged = 0;
-    let prev = p.drawings[from]!.paint;
-    let cur = seeds.map((s) => ({ ...s }));
-    for (const di of later) {
-      const d = p.drawings[di]!, m = this.mapFor(di);
-      let reason: string | null = null;
-      const next: typeof cur = [];
-      for (const s of cur) {
-        const name = swatchName(p, s.swatch);
-        const r = this.bestFill(m, prev, s);
-        if (!r) { reason ??= `${name} was not found here`; next.push(s); continue; }
-        reason ??= sizeChange(name, s.area, r.res.count);
-        const { res } = r;
-        for (let y = res.y0; y <= res.y1; y++) for (let x = res.x0; x <= res.x1; x++) { const i = y * p.width + x; if (res.mask[i]) d.paint[i] = s.swatch; }
-        next.push({ ...s, x: r.x, y: r.y });
-      }
-      reason ??= compareDrawings(prev, d.paint, (id) => swatchName(p, id));
-      d.rev++;
-      filled++;
-      if (reason) { p.flags[di] = reason; flagged++; } else delete p.flags[di];
-      p.seeds[di] = next.map((s) => ({ ...s }));
-      prev = d.paint;
-      cur = next;
-    }
-    const after = new Map(later.map((d) => [d, p.drawings[d]!.paint.slice()] as const));
-    const newFlags = { ...p.flags };
-    const put = (src: Map<number, Uint8Array>, flags: Record<number, string>) => {
-      for (const [d, paint] of src) { p.drawings[d]!.paint.set(paint); p.drawings[d]!.rev++; }
-      p.flags = { ...flags };
-      this.touch();
-    };
-    this.history.push({ label: 'Carry fills', undo: () => put(before, oldFlags), redo: () => put(after, newFlags) });
-    this.touch();
-    return { filled, flagged };
-  }
+    if (!p) return { processed: 0, flagged: 0 };
+    const from = this.di;
+    let seeds = this.activeFillSeeds(from);
+    if (!seeds.length) return { processed: 0, flagged: 0 };
 
-  /**
-   * Find the area on the next drawing that best matches a part as it moved: try the same spot
-   * first, then points spread over where that part was on the drawing before, and keep the area
-   * whose size is closest. Stops early on a good match.
-   */
-  private bestFill(m: FillMap, prev: Uint8Array, s: { x: number; y: number; swatch: number; area: number }) {
-    const p = this.project!, w = p.width, h = p.height;
-    const spread: [number, number][] = [];
-    let x0 = w, y0 = h, x1 = -1, y1 = -1;
-    for (let y = 0; y < h; y += 2) for (let x = 0; x < w; x += 2) {
-      if (prev[y * w + x] !== s.swatch) continue;
-      if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
-    }
-    if (x1 >= 0) {
-      const n = 6;
-      for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
-        const x = Math.round(x0 + ((x1 - x0) * (i + 0.5)) / n), y = Math.round(y0 + ((y1 - y0) * (j + 0.5)) / n);
-        if (prev[y * w + x] === s.swatch) spread.push([x, y]);
+    const tracked = new Set(seeds.map((s) => s.swatch));
+    const visited = new Set(p.exposures.slice(0, this.ei + 1).map((e) => e.drawing));
+    const startingAreas = areas(p.drawings[from]!.paint);
+    const referenceAreas = (di: number) => {
+      const result = areas(p.drawings[di]!.paint);
+      for (const swatch of tracked) {
+        if (!result.has(swatch) && startingAreas.has(swatch)) result.set(swatch, startingAreas.get(swatch)!);
       }
-      spread.sort((a, b) => Math.hypot(a[0] - s.x, a[1] - s.y) - Math.hypot(b[0] - s.x, b[1] - s.y));
+      return result;
+    };
+    let reference = this.approvedBefore(this.ei + 1) ?? from;
+    let baseline = referenceAreas(reference);
+    let previous = p.drawings[from]!.paint;
+    let processed = 0, flagged = 0;
+    const changes: { di: number; before: RepeatState; after: RepeatState }[] = [];
+
+    for (const { drawing: di } of p.exposures.slice(this.ei + 1)) {
+      const d = p.drawings[di]!;
+      if (p.approved[di]) {
+        reference = di;
+        baseline = referenceAreas(di);
+        previous = d.paint;
+        const trustedSeeds = this.activeFillSeeds(di).filter((s) => tracked.has(s.swatch));
+        // Adopt the nearest approved seed for each matching part. Keep other seeds in play.
+        const remaining = [...trustedSeeds];
+        seeds = seeds.map((seed) => {
+          let index = -1, nearest = Infinity;
+          for (const [i, trusted] of remaining.entries()) {
+            if (trusted.swatch !== seed.swatch) continue;
+            const distance = (trusted.x - seed.x) ** 2 + (trusted.y - seed.y) ** 2;
+            if (distance < nearest) { index = i; nearest = distance; }
+          }
+          return index < 0 ? seed : remaining.splice(index, 1)[0]!;
+        });
+        continue;
+      }
+      if (visited.has(di)) continue;
+      visited.add(di);
+      processed++;
+      const before = { paint: d.paint, owners: d.paintOwners, seeds: p.seeds[di], flag: p.flags[di], review: p.fillReview?.[di] };
+      const guess = repeatDrawing(d, this.mapFor(di), previous, seeds, (id) => swatchName(p, id));
+      const issue = guess.issue ?? comparePartAreas(baseline, areas(guess.paint), (id) => tracked.has(id) ? swatchName(p, id) : null);
+      const manual = (before.seeds ?? []).filter((s) => !s.repeated);
+      const repeated = guess.seeds.filter((s) => !manual.some((m) => m.swatch === s.swatch && Math.hypot(m.x - s.x, m.y - s.y) < 4));
+      const after: RepeatState = {
+        paint: guess.paint, owners: guess.owners.some(Boolean) ? guess.owners : undefined, seeds: [...manual, ...repeated],
+        flag: issue?.reason, review: issue ? { swatch: issue.swatch, reference } : undefined,
+      };
+      const sameOwners = !before.owners || !after.owners
+        ? before.owners === after.owners
+        : samePixels(before.owners, after.owners);
+      if (before.flag !== after.flag || before.review?.swatch !== after.review?.swatch ||
+          before.review?.reference !== after.review?.reference || !sameOwners || !samePixels(before.paint, after.paint) ||
+          JSON.stringify(before.seeds ?? []) !== JSON.stringify(after.seeds)) changes.push({ di, before, after });
+      if (issue) flagged++;
+      else {
+        // A doubtful guess stays available for review without driving the next drawing.
+        previous = guess.paint;
+        seeds = guess.seeds;
+      }
     }
-    const cands: [number, number][] = [[s.x, s.y], ...spread];
-    let best: { res: NonNullable<ReturnType<typeof fillFrom>>; x: number; y: number; score: number } | null = null;
-    const tried: NonNullable<ReturnType<typeof fillFrom>>[] = [];
-    for (const [x, y] of cands) {
-      if (tried.some((t) => x >= t.x0 && x <= t.x1 && y >= t.y0 && y <= t.y1 && t.mask[y * w + x])) continue;
-      const res = fillFrom(m, x, y, true);
-      if (!res) continue;
-      tried.push(res);
-      const score = Math.abs(res.count - s.area) / Math.max(1, s.area);
-      if (!best || score < best.score) best = { res, x, y, score };
-      if (score < 0.15) break;
-    }
-    return best;
+
+    if (!changes.length) return { processed, flagged };
+    const put = (which: 'before' | 'after') => {
+      for (const change of changes) {
+        const { di } = change, value = change[which], d = p.drawings[di]!;
+        d.paint = value.paint;
+        d.paintOwners = value.owners;
+        d.rev++;
+        replaceEntry(p.seeds, di, value.seeds);
+        replaceEntry(p.flags, di, value.flag);
+        replaceEntry(p.fillReview ??= {}, di, value.review);
+      }
+      this.touch();
+      this.emit('panel');
+    };
+    put('after');
+    this.history.push({ label: 'Repeat fills', undo: () => put('before'), redo: () => put('after') });
+    return { processed, flagged };
   }
 
   approve(di: number, yes = true): void {
     const p = this.project!;
-    const was = { a: !!p.approved[di], f: p.flags[di] };
-    const set = (a: boolean, f: string | undefined) => {
+    const was = { a: !!p.approved[di], f: p.flags[di], review: p.fillReview?.[di] };
+    const set = (a: boolean, f: string | undefined, review: FillReview | undefined) => {
       if (a) p.approved[di] = true; else delete p.approved[di];
-      if (f) p.flags[di] = f; else delete p.flags[di];
+      replaceEntry(p.flags, di, f);
+      replaceEntry(p.fillReview ??= {}, di, review);
       this.touch(); this.emit('panel');
     };
-    set(yes, yes ? undefined : was.f);
-    this.history.push({ label: yes ? 'Approve' : 'Unapprove', undo: () => set(was.a, was.f), redo: () => set(yes, yes ? undefined : was.f) });
+    const next = () => set(yes, yes ? undefined : was.f, yes ? undefined : was.review);
+    next();
+    this.history.push({ label: yes ? 'Approve' : 'Unapprove', undo: () => set(was.a, was.f, was.review), redo: next });
   }
 
   /** Flagged drawings in timeline order. */
@@ -334,15 +406,68 @@ export class App {
   // ---- swatches
 
   addSwatch(color: string, name?: string): number {
-    const p = this.project!;
-    const id = nextSwatchId(p);
-    if (!id) return 0;
-    const s = { id, name: name ?? `Swatch ${p.swatches.length + 1}`, color, grad: null };
-    const add = () => { p.swatches.push(s); this.swatch = id; clearCache(); this.touch(); this.emit('panel'); };
-    const remove = () => { p.swatches = p.swatches.filter((q) => q !== s); clearCache(); this.touch(); this.emit('panel'); };
-    add();
-    this.history.push({ label: 'Add swatch', undo: remove, redo: add });
+    return this.appendSwatches([{ color, name }], 'Add swatch')[0]?.id ?? 0;
+  }
+
+  pickReferenceColor(color: string): number {
+    const value = hexRgb(color);
+    const id = this.project!.swatches.find((s) => hexRgb(s.color) === value)?.id;
+    if (id === undefined) return this.addSwatch(color);
+    this.swatch = id;
+    this.emit('panel');
     return id;
+  }
+
+  addReferenceSwatches(colors: string[]): number {
+    const known = new Set(this.project!.swatches.map((s) => hexRgb(s.color)));
+    const picks = colors.filter((color) => {
+      const value = hexRgb(color);
+      if (known.has(value)) return false;
+      known.add(value);
+      return true;
+    });
+    return this.appendSwatches(picks.map((color) => ({ color })), 'Add reference swatches').length;
+  }
+
+  private appendSwatches(colors: { color: string; name?: string }[], historyLabel: string): Swatch[] {
+    const p = this.project!;
+    const before = p.swatches, selection = this.swatch;
+    const next = { ...p, swatches: [...before] };
+    const added: Swatch[] = [];
+    for (const { color, name } of colors) {
+      const id = nextSwatchId(next);
+      if (!id) break;
+      const s = { id, name: name ?? `Swatch ${next.swatches.length + 1}`, color, grad: null };
+      added.push(s);
+      next.swatches.push(s);
+    }
+    if (added.length) {
+      const apply = (swatches: Swatch[], swatch: number) => {
+        p.swatches = swatches;
+        this.swatch = swatch;
+        clearCache();
+        this.touch();
+        this.emit('panel');
+      };
+      const redo = () => apply(next.swatches, added[added.length - 1]!.id);
+      redo();
+      this.history.push({ label: historyLabel, undo: () => apply(before, selection), redo });
+    }
+    return added;
+  }
+
+  setReference(reference?: ReferenceImage): void {
+    const p = this.project;
+    if (!p || p.reference === reference) return;
+    const before = p.reference;
+    const apply = (value: ReferenceImage | undefined) => {
+      p.reference = value;
+      this.dirty = true;
+      this.emit('all');
+    };
+    const redo = () => apply(reference);
+    redo();
+    this.history.push({ label: reference ? 'Set reference image' : 'Remove reference image', undo: () => apply(before), redo });
   }
   /** Change a swatch; every drawing that uses it updates. */
   editSwatch(id: number, change: Partial<{ name: string; color: string; grad: Project['swatches'][number]['grad'] }>, record = true): void {
@@ -382,6 +507,55 @@ export class App {
 
   get selected(): Shape | null { return this.project?.shapes.find((s) => s.id === this.shape) ?? null; }
 
+  suggestShadows(): string {
+    const p = this.project, shape = this.selected;
+    if (!p || !shape || !canCarryShadow(shape, this.ei)) return 'Select a Shadow shape clipped to a named part on its last key.';
+    if (!p.approved[this.di]) return 'Approve this drawing in Check first.';
+    const suggestions = warpShadows(p, shape, this.ei);
+    if (!suggestions.length) return 'No later drawings had a matching part ready for a suggestion.';
+    const targets = new Set(suggestions.map((s) => s.at));
+    const keep = (p.shadowSuggestions ?? []).filter((s) => s.shape !== shape.id || !targets.has(s.at));
+    this.changeShadowSuggestions(p, [...keep, ...suggestions], 'Suggest shadows');
+    this.gotoExposure(suggestions[0]!.at);
+    this.setMode('check');
+    return `${suggestions.length} shadow suggestion${suggestions.length === 1 ? '' : 's'} ready in Check.`;
+  }
+
+  shadowReviews(): ShadowSuggestion[] {
+    const p = this.project;
+    if (!p) return [];
+    return (p.shadowSuggestions ?? []).filter((s) => {
+      const shape = p.shapes.find((q) => q.id === s.shape), source = p.exposures[s.from], target = p.exposures[s.at];
+      return shape && source && target && shadowSuggestionApplies(p, s, shape) &&
+        (s.accepted || (p.approved[source.drawing] && !p.approved[target.drawing]));
+    }).sort((a, b) => a.at - b.at);
+  }
+
+  reviewShadow(s: ShadowSuggestion, accept: boolean): void {
+    const p = this.project;
+    if (!p || !this.shadowReviews().includes(s) || (accept && s.accepted)) return;
+    const next = (p.shadowSuggestions ?? []).flatMap((q): ShadowSuggestion[] =>
+      q !== s ? [q] : accept ? [{ ...s, accepted: true }] : []);
+    this.changeShadowSuggestions(p, next, accept ? 'Accept shadow' : s.accepted ? 'Remove accepted shadow' : 'Skip shadow');
+  }
+
+  gotoExposure(at: number): void {
+    const start = this.project ? exposureStarts(this.project)[at] : undefined;
+    if (start !== undefined) this.setFrame(start);
+  }
+
+  private changeShadowSuggestions(p: Project, next: ShadowSuggestion[], label: string): void {
+    const before = p.shadowSuggestions;
+    const apply = (suggestions: ShadowSuggestion[] | undefined) => {
+      p.shadowSuggestions = suggestions;
+      this.dirty = true;
+      this.emit('all');
+    };
+    const redo = () => apply(next);
+    redo();
+    this.history.push({ label, undo: () => apply(before), redo });
+  }
+
   deleteShape(): void {
     const p = this.project, s = this.selected;
     if (!p || !s) return;
@@ -401,34 +575,62 @@ export class App {
     return null;
   }
 
-  /** Change where the selected shape sits on this drawing (sets or updates this drawing's key). */
-  placeShape(s: Shape, k: Omit<Key, 'at'>, record?: Key[]): void {
-    setKey(s, { at: this.ei, ...k });
-    if (record) {
-      const before = record, after = s.keys.map((q) => ({ ...q }));
-      this.history.push({ label: 'Move shape', undo: () => { s.keys = before.map((q) => ({ ...q })); this.touch(); }, redo: () => { s.keys = after.map((q) => ({ ...q })); this.touch(); } });
-    }
+  /** Resize the current pose without removing any of its corner edits. */
+  resizeShape(s: Shape, scale: number): void {
+    const next = { ...s, keys: [...s.keys] };
+    setKey(next, { ...this.placeNow(s), scale });
+    s.keys = next.keys;
     this.touch();
+  }
+
+  commitShapePose(s: Shape, pose: Key, label: string): void {
+    const next = { ...s, keys: [...s.keys] };
+    setKey(next, pose);
+    this.changeShapeKeys(s, next.keys, label);
+  }
+
+  private changeShapeKeys(s: Shape, next: Key[], label: string): void {
+    const before = s.keys;
+    const apply = (keys: Key[]) => { s.keys = keys; this.touch(); };
+    apply(next);
+    this.history.push({ label, undo: () => apply(before), redo: () => apply(next) });
+    this.emit('panel');
   }
   placeNow(s: Shape): Key { return placeAt(s.keys, this.ei); }
 
-  editShape(s: Shape, change: Partial<Pick<Shape, 'soft' | 'strength' | 'remove' | 'part'>>): void {
+  editShape(s: Shape, change: Partial<Pick<Shape, 'soft' | 'strength' | 'remove' | 'part' | 'directionalEdge' | 'gradient'>>): void {
     Object.assign(s, change);
     this.touch();
+  }
+
+  commitDirectionalEdge(s: Shape, next: DirectionalEdge, before = s.directionalEdge): void {
+    const apply = (directionalEdge: DirectionalEdge | undefined) => this.editShape(s, { directionalEdge });
+    const redo = () => apply(next);
+    redo();
+    this.history.push({ label: 'Directional edge', undo: () => apply(before), redo });
+  }
+
+  commitShapeGradient(s: Shape, next: Gradient | undefined, before = s.gradient): void {
+    if (next?.kind === before?.kind && next?.color2 === before?.color2 && next?.angle === before?.angle) return;
+    const apply = (gradient: Gradient | undefined) => this.editShape(s, { gradient });
+    const redo = () => apply(next);
+    redo();
+    this.history.push({ label: 'Shape gradient', undo: () => apply(before), redo });
+    this.emit('panel');
   }
 
   /** Add a key on this drawing for the selected shape, or remove it if there is one (keeping at least one). */
   toggleKey(): string {
     const s = this.selected;
     if (!s) return 'Pick a shape first.';
-    const at = this.ei, i = s.keys.findIndex((k) => k.at === at);
-    const before = s.keys.map((k) => ({ ...k }));
-    if (i >= 0) { if (s.keys.length === 1) return 'A shape keeps at least one key.'; s.keys.splice(i, 1); }
-    else setKey(s, placeAt(s.keys, at));
-    const after = s.keys.map((k) => ({ ...k }));
-    this.history.push({ label: 'Key', undo: () => { s.keys = before; this.touch(); }, redo: () => { s.keys = after; this.touch(); } });
-    this.touch();
-    return i >= 0 ? 'Key removed.' : `Key added on drawing ${this.di + 1}.`;
+    const at = this.ei;
+    if (s.keys.some((k) => k.at === at)) {
+      if (s.keys.length === 1) return 'A shape keeps at least one key.';
+      this.changeShapeKeys(s, s.keys.filter((k) => k.at !== at), 'Remove key');
+      return 'Key removed.';
+    }
+    this.commitShapePose(s, this.placeNow(s), 'Add key');
+    return `Key added on drawing ${this.di + 1}.`;
   }
 
   /** Move a key to another drawing (keys always sit on the start of a drawing). */
@@ -436,9 +638,8 @@ export class App {
     if (from === to || s.keys.some((k) => k.at === to)) return;
     const k = s.keys.find((q) => q.at === from);
     if (!k) return;
-    k.at = to;
-    s.keys.sort((a, b) => a.at - b.at);
-    this.touch();
+    const keys = s.keys.map((key) => key === k ? { ...key, at: to } : key);
+    this.changeShapeKeys(s, keys.sort((a, b) => a.at - b.at), 'Move key');
   }
 
   /** Change how many frames a drawing is held for. */

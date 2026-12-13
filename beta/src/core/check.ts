@@ -25,13 +25,19 @@ export function areas(paint: Uint8Array): Map<number, number> {
   return m;
 }
 
-/** Compare two drawings' paint by part; the first reason found, or null. */
-export function compareDrawings(before: Uint8Array, after: Uint8Array, name: (id: number) => string, tolerance = SIZE_TOLERANCE): string | null {
-  const a = areas(before), b = areas(after);
-  for (const [id, n] of a) {
-    if (n < 200) continue;
-    const r = sizeChange(name(id), n, b.get(id) ?? 0, tolerance);
-    if (r) return r;
+export interface FillIssue { swatch: number; reason: string }
+
+/** Compare paint with a trusted drawing's part sizes, retaining the flagged part for review. */
+export function comparePartAreas(
+  before: ReadonlyMap<number, number>, after: ReadonlyMap<number, number>,
+  name: (id: number) => string | null, tolerance = SIZE_TOLERANCE,
+): FillIssue | null {
+  for (const [id, n] of before) {
+    if (n <= 0) continue;
+    const part = name(id);
+    if (part === null) continue;
+    const reason = sizeChange(part, n, after.get(id) ?? 0, tolerance);
+    if (reason) return { swatch: id, reason };
   }
   return null;
 }

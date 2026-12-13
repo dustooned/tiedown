@@ -1,5 +1,7 @@
 # Notes: "Tools used at Klaus" video
 
+Background research for [TieDown](TieDown-Build-Plan.md), an app that colors and lights a student's finished 2D animation. See [TieDown-Build-Plan.md](TieDown-Build-Plan.md) for the current plan (authoritative) and [Lighting-Reference-Tutorials.md](Lighting-Reference-Tutorials.md) for separate, general 2D lighting-tutorial research.
+
 **Source:** "Tools used at Klaus (Netflix animation movie)" (10:01, 1080p, 25 fps). It's a re-upload of https://vimeo.com/368036395.
 **Format:** The audio is near-silent: mean −53 dB, no narration. All the information comes from on-screen captions and the software UI. Captions are quoted as they appear. Captions that were partly blurred are marked *(partly legible)*.
 
@@ -118,6 +120,15 @@ Each row has a color swatch, an enable checkbox, the pass name, and an intensity
 A vector drawing and animation tool: a key pose is drawn over the rough, the tool generates in-betweens, and easing is fixed afterwards. Variable brushes are available. Not relevant to TieDown's lighting scope.
 
 ---
+
+## Jesper time-lapse commentary
+
+The SPA Studios download of **KLAUS ¦ Lighting Time-Lapse Jesper** includes English captions of lighting head Florian Aupetit's narration.
+
+- **Block and approve the shadows before animating the light shapes (3:08–4:35).** The artist can move between shadow, occlusion and secondary passes while blocking. Review shape, color and strength on a representative drawing before doing the work across the shot. Ink and paint supplies part masks so the face can be adjusted independently of the hair, eyes and teeth.
+- **Control the strength of a whole pass after drawing its shapes (5:36–6:16).** Aupetit describes using a separate opacity control for several ambient shapes, including a two-key interior-to-exterior transition. For a future TieDown prototype, compare two overlapping shapes with pass strength turned down against the same shapes with their strengths reduced individually.
+
+The folder also contains **Jesper II**, with video and narration but no local subtitle file. These timings and observations are from the first time-lapse.
 
 ## What this means for TieDown
 
