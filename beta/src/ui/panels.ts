@@ -1,0 +1,282 @@
+/**
+ * The side panel: what you can set in the current mode, in plain words, with a short "how" card
+ * at the bottom that teaches the step. Everything advanced sits under a "More" fold.
+ */
+import type { LightId } from '../core/project';
+import { exportPngLayers, download } from '../io/exportpng';
+import { decode, suggestColors } from '../io/images';
+import type { App, Mode } from './app';
+import { art, type ArtName } from './art';
+import { busy } from './dialog';
+import { h, toast } from './dom';
+import { icon, type IconName } from './icons';
+import type { Prefs } from './prefs';
+
+export interface PanelHost {
+  open(): void;
+  sample(): void;
+  save(): void;
+  prefs: Prefs;
+  setPrefs(p: Partial<Prefs>): void;
+}
+
+export const HINTS: Record<Mode, { art: ArtName; title: string; text: string }> = {
+  open: { art: 'openStep', title: 'Your lines stay yours', text: 'TieDown puts colour and light under and over your line art. It never redraws, cleans or moves a line.' },
+  fill: { art: 'fillStep', title: 'Fill right up under the line', text: 'Click inside a shape. The colour slides a little under the line, so no white edge is left between line and colour.' },
+  check: { art: 'checkStep', title: 'Play it, then look closer', text: 'Play the shot and watch for flicker. Gold flags mark drawings where a part changed size a lot or went missing.' },
+  light: { art: 'lightStep', title: 'Light first, shadow second', text: 'Choose a light, pick the part it falls on, then draw where it lands. It stays inside that part, even across the line.' },
+  send: { art: 'sendStep', title: 'Every layer on its own', text: 'Line, colour and each light come out as separate picture sequences with matching numbers, ready for your editor.' },
+};
+
+const section = (title: string, ...kids: (Node | null | false)[]) => h('section', { class: 'pnl-sec' }, h('h3', {}, title), ...kids);
+const fold = (title: string, ...kids: (Node | null | false)[]) => h('details', { class: 'pnl-fold' }, h('summary', {}, title), ...kids);
+const btn = (label: string, fn: () => void, ic?: IconName, cls = 'btn') => h('button', { type: 'button', class: cls, onclick: fn }, ic ? icon(ic) : null, label);
+
+function slider(label: string, value: number, min: number, max: number, onInput: (v: number) => void, unit = '', onDone?: () => void): HTMLElement {
+  const out = h('output', {}, `${value}${unit}`);
+  const input = h('input', { type: 'range', min, max, value, 'aria-label': label });
+  input.addEventListener('input', () => { out.textContent = `${input.value}${unit}`; onInput(Number(input.value)); });
+  if (onDone) input.addEventListener('change', onDone);
+  return h('label', { class: 'slider' }, h('span', {}, label), out, input);
+}
+
+function toggle(label: string, on: boolean, fn: (v: boolean) => void, help?: string): HTMLElement {
+  const box = h('input', { type: 'checkbox' }) as HTMLInputElement;
+  box.checked = on;
+  box.addEventListener('change', () => fn(box.checked));
+  return h('label', { class: 'toggle', title: help ?? null }, box, h('span', {}, label));
+}
+
+export function renderPanel(app: App, host: PanelHost): HTMLElement {
+  const p = app.project!;
+  const body = h('div', { class: 'pnl-body' });
+  switch (app.mode) {
+    case 'open': body.append(...openPanel(app, host)); break;
+    case 'fill': body.append(...fillPanel(app)); break;
+    case 'check': body.append(...checkPanel(app)); break;
+    case 'light': body.append(...lightPanel(app)); break;
+    case 'send': body.append(...sendPanel(app, host)); break;
+  }
+  const hint = HINTS[app.mode];
+  body.append(h('aside', { class: 'hint-card' }, art(hint.art, 'hint-art'), h('div', {}, h('h4', {}, hint.title), h('p', {}, hint.text))));
+  void p;
+  return body;
+}
+
+// ---- Open
+
+function openPanel(app: App, host: PanelHost): Node[] {
+  const p = app.project!;
+  const ei = app.ei, e = p.exposures[ei]!;
+  const drawings = p.drawings.length;
+  return [
+    section('This shot',
+      h('dl', { class: 'facts' },
+        h('dt', {}, 'Size'), h('dd', {}, `${p.width} × ${p.height}`),
+        h('dt', {}, 'Speed'), h('dd', {}, `${p.fps} frames a second`),
+        h('dt', {}, 'Length'), h('dd', {}, `${app.frames} frames, ${drawings} drawing${drawings === 1 ? '' : 's'}`),
+        h('dt', {}, 'From'), h('dd', {}, p.source.name)),
+      p.source.note ? h('p', { class: 'note' }, icon('warn', 'mini'), p.source.note) : null,
+    ),
+    section('Timing',
+      h('p', { class: 'muted' }, `Drawing ${e.drawing + 1} is held for ${e.length} frame${e.length > 1 ? 's' : ''}.`),
+      h('div', { class: 'stepper' },
+        btn('Shorter', () => app.setHold(ei, e.length - 1), 'minus'),
+        h('b', {}, String(e.length)),
+        btn('Longer', () => app.setHold(ei, e.length + 1), 'plus')),
+      h('p', { class: 'muted small' }, 'Repeated pictures were already joined into holds, so each drawing is coloured once.'),
+    ),
+    section('Behind the drawing',
+      h('div', { class: 'chips' }, ...(['paper', 'white', 'grey', 'dark', 'none'] as const).map((b) =>
+        h('button', { type: 'button', class: `chip${host.prefs.background === b ? ' on' : ''}`, 'aria-pressed': String(host.prefs.background === b), onclick: () => host.setPrefs({ background: b }) }, b === 'none' ? 'See-through' : b[0]!.toUpperCase() + b.slice(1)))),
+    ),
+    section('Start over', h('div', { class: 'row' }, btn('Open another', host.open, 'open'), btn('Sample', host.sample, 'image'))),
+    h('p', { class: 'muted small' }, `This computer: ${app.device.profile === 'lite' ? 'Lite' : 'Full'} (${app.device.reason}).`),
+  ];
+}
+
+// ---- Fill
+
+function fillPanel(app: App): Node[] {
+  const p = app.project!;
+  const list = h('div', { class: 'swatches', role: 'radiogroup', 'aria-label': 'Swatches' });
+  p.swatches.forEach((s, i) => {
+    const color = h('input', { type: 'color', value: s.color, 'aria-label': `${s.name} colour` }) as HTMLInputElement;
+    const original = s.color;
+    color.addEventListener('input', () => app.editSwatch(s.id, { color: color.value }, false));
+    color.addEventListener('change', () => { const v = color.value; app.editSwatch(s.id, { color: original }, false); app.editSwatch(s.id, { color: v }); });
+    const name = h('input', { type: 'text', value: s.name, class: 'sw-name', 'aria-label': 'Swatch name' }) as HTMLInputElement;
+    name.addEventListener('change', () => app.editSwatch(s.id, { name: name.value.trim() || s.name }));
+    const row = h('div', {
+      class: `sw${app.swatch === s.id ? ' on' : ''}`, role: 'radio', 'aria-checked': String(app.swatch === s.id), tabindex: 0,
+      onclick: (e: Event) => { if (e.target === row || (e.target as HTMLElement).classList.contains('sw-key')) { app.swatch = s.id; app.emit('panel'); } },
+      onkeydown: (e: Event) => { if ((e as KeyboardEvent).key === 'Enter' && e.target === row) { app.swatch = s.id; app.emit('panel'); } },
+    }, h('span', { class: 'sw-key' }, i < 9 ? String(i + 1) : ''), color, name,
+      h('button', { type: 'button', class: `icon-btn${s.grad ? ' on' : ''}`, title: s.grad ? 'Remove gradient' : 'Add a gradient', 'aria-label': 'Gradient', 'aria-pressed': String(!!s.grad),
+        onclick: () => app.editSwatch(s.id, { grad: s.grad ? null : { kind: 'linear', color2: shade(s.color), angle: 90 } }) }, icon('gradient')));
+    list.append(row);
+    if (s.grad && app.swatch === s.id) {
+      const c2 = h('input', { type: 'color', value: s.grad.color2, 'aria-label': 'Second colour' }) as HTMLInputElement;
+      c2.addEventListener('change', () => app.editSwatch(s.id, { grad: { ...s.grad!, color2: c2.value } }));
+      list.append(h('div', { class: 'sw-grad' }, h('span', {}, 'to'), c2,
+        h('select', { 'aria-label': 'Gradient shape', onchange: (e: Event) => app.editSwatch(s.id, { grad: { ...s.grad!, kind: (e.target as HTMLSelectElement).value as 'linear' | 'radial' } }) },
+          h('option', { value: 'linear', selected: s.grad.kind === 'linear' }, 'Straight'), h('option', { value: 'radial', selected: s.grad.kind === 'radial' }, 'Round')),
+        slider('Angle', s.grad.angle, 0, 360, (v) => app.editSwatch(s.id, { grad: { ...s.grad!, angle: v } }, false), '°')));
+    }
+  });
+  const picker = h('input', { type: 'file', accept: 'image/png,image/jpeg,image/webp', hidden: true }) as HTMLInputElement;
+  picker.addEventListener('change', async () => {
+    const f = picker.files?.[0];
+    if (!f) return;
+    const colors = suggestColors(await decode(f), 6);
+    colors.forEach((c, i) => app.addSwatch(c, `Concept ${i + 1}`));
+    toast(`${colors.length} swatches added from ${f.name}.`);
+  });
+  const paint = p.drawings[app.di]!.paint;
+  const seeds = (p.seeds[app.di] ?? []).filter((s) => paint[s.y * p.width + s.x] === s.swatch).length;
+  return [
+    section('Swatches', list, h('div', { class: 'row' }, btn('New swatch', () => app.addSwatch('#9fd4c9'), 'plus'), btn('From concept art', () => picker.click(), 'image')), picker,
+      h('p', { class: 'muted small' }, 'Change a swatch and every drawing that uses it changes too. Swatches are also the parts that light can stay inside.')),
+    section('Next drawings',
+      h('p', { class: 'muted' }, seeds ? `${seeds} fill${seeds > 1 ? 's' : ''} on this drawing can be repeated on the drawings after it.` : 'Fill this drawing first, then repeat it on the rest.'),
+      btn('Repeat fills on later drawings', () => {
+        const r = app.carryFills();
+        if (!r.filled) { toast('Nothing to repeat yet: fill this drawing first.'); return; }
+        toast(`${r.filled} drawings filled. ${r.flagged ? `${r.flagged} flagged for a look in Check.` : 'Nothing flagged.'}`, 4500);
+      }, 'wand', 'btn primary wide'),
+      h('p', { class: 'muted small' }, 'Approved drawings are never changed.')),
+    section('Tools',
+      app.tool === 'brush' || app.tool === 'eraser' ? slider('Brush size', app.brushSize, 2, 80, (v) => { app.brushSize = v; }, ' px') : null,
+      h('ul', { class: 'keys' },
+        h('li', {}, h('kbd', {}, 'F'), ' Fill: click a shape, or drag across several'),
+        h('li', {}, h('kbd', {}, 'L'), ' Lasso: draw round an area. Hold Alt to clear'),
+        h('li', {}, h('kbd', {}, 'B'), ' Brush and ', h('kbd', {}, 'E'), ' Eraser: hard edges, for touch-ups'),
+        h('li', {}, h('kbd', {}, 'I'), ' Pick: take the swatch under the cursor'))),
+    fold('More fill settings',
+      slider('Close gaps up to', app.fillOpts.gap, 0, 16, (v) => app.setFillOptions({ gap: v }), ' px'),
+      slider('Go under the line by', app.fillOpts.under, 0, 6, (v) => app.setFillOptions({ under: v }), ' px'),
+      slider('Line strength that stops fill', app.fillOpts.threshold, 4, 200, (v) => app.setFillOptions({ threshold: v })),
+      h('p', { class: 'muted small' }, 'Raise "close gaps" if colour leaks through a small break in the line. TieDown closes it for the fill only; your line is not changed.')),
+  ];
+}
+
+function shade(hex: string): string {
+  const n = parseInt(hex.slice(1), 16);
+  const f = (v: number) => Math.round(v * 0.62).toString(16).padStart(2, '0');
+  return `#${f((n >> 16) & 255)}${f((n >> 8) & 255)}${f(n & 255)}`;
+}
+
+// ---- Check
+
+function checkPanel(app: App): Node[] {
+  const p = app.project!;
+  const flagged = app.flagged(), empty = app.emptyDrawings();
+  const di = app.di;
+  const list = h('ol', { class: 'flags' }, ...flagged.map((d) => h('li', {},
+    h('button', { type: 'button', class: `flag-row${d === di ? ' on' : ''}`, onclick: () => app.gotoDrawing(d) }, icon('flag', 'mini'), h('b', {}, `Drawing ${d + 1}`), h('span', {}, p.flags[d]!)))));
+  return [
+    section('This drawing',
+      p.flags[di] ? h('p', { class: 'note' }, icon('flag', 'mini'), p.flags[di]!) : h('p', { class: 'muted' }, p.approved[di] ? 'Approved. Repeating fills will leave it alone.' : 'No problems found.'),
+      h('div', { class: 'row' },
+        p.approved[di] ? btn('Unapprove', () => app.approve(di, false), 'close') : btn('Looks right', () => { app.approve(di); app.nextFlag(); }, 'ok', 'btn primary'),
+        btn('Next flag', () => { if (!app.nextFlag()) toast('No flags left.'); }, 'next'))),
+    section(`Flags (${flagged.length})`, flagged.length ? list : h('p', { class: 'muted' }, 'Nothing flagged. Play the shot to check by eye too.'),
+      empty.length ? h('p', { class: 'muted small' }, `${empty.length} drawing${empty.length > 1 ? 's have' : ' has'} no colour yet: ${empty.slice(0, 8).map((d) => d + 1).join(', ')}${empty.length > 8 ? '…' : ''}.`) : null),
+    section('Ways to look',
+      toggle('Grey: check light and dark only', app.view.grey, (v) => { app.view.grey = v; app.emit('canvas'); }, 'Shortcut G'),
+      toggle('Part view: one part in white', app.view.partView, (v) => { app.view.partView = v; app.emit('canvas'); }),
+      app.view.partView ? partSelect(app) : null,
+      toggle('Onion skin: see the drawing before', app.view.onion, (v) => { app.view.onion = v; app.emit('canvas'); }, 'Shortcut O')),
+  ];
+}
+
+function partSelect(app: App): HTMLElement {
+  const p = app.project!;
+  return h('select', { class: 'wide', 'aria-label': 'Part', onchange: (e: Event) => { app.part = Number((e.target as HTMLSelectElement).value); app.emit('canvas'); app.emit('panel'); } },
+    h('option', { value: 0, selected: app.part === 0 }, 'Whole character'),
+    ...p.swatches.map((s) => h('option', { value: s.id, selected: app.part === s.id }, s.name)));
+}
+
+// ---- Light
+
+function lightPanel(app: App): Node[] {
+  const p = app.project!;
+  const row = (id: LightId) => {
+    const l = p.lights.find((q) => q.id === id)!;
+    const count = p.shapes.filter((s) => s.light === id).length;
+    const color = h('input', { type: 'color', value: l.color, 'aria-label': `${l.name} colour` }) as HTMLInputElement;
+    color.addEventListener('input', () => app.editLight(id, { color: color.value }));
+    const on = h('input', { type: 'checkbox', 'aria-label': `Show ${l.name}` }) as HTMLInputElement;
+    on.checked = l.on;
+    on.addEventListener('change', () => app.editLight(id, { on: on.checked }));
+    return h('div', { class: `light${app.lightId === id ? ' on' : ''}` },
+      h('button', { type: 'button', class: 'light-pick', 'aria-pressed': String(app.lightId === id), onclick: () => { app.lightId = id; app.shape = null; app.emit('all'); } },
+        h('span', { class: 'light-dot', style: `background:${l.color}` }), h('b', {}, l.name), h('small', {}, l.covers ? 'covers all colour' : `${count} shape${count === 1 ? '' : 's'}`)),
+      color, on);
+  };
+  const l = app.light, s = app.selected;
+  const main = p.lights.filter((q) => !q.more).map((q) => row(q.id));
+  const more = p.lights.filter((q) => q.more).map((q) => row(q.id));
+  return [
+    section('Lights', ...main, fold('More lights', ...more)),
+    section(l.name,
+      slider('Strength', l.strength, 0, 100, (v) => app.editLight(l.id, { strength: v }), '%'),
+      l.covers ? h('p', { class: 'muted small' }, 'The lit side washes over every coloured part. Shadow shapes then cut into it.') : h('div', {},
+        h('label', { class: 'field' }, h('span', {}, 'Stays inside'), partSelect(app)),
+        h('div', { class: 'seg', role: 'group', 'aria-label': 'New shapes' },
+          h('button', { type: 'button', class: app.newRemove ? '' : 'on', 'aria-pressed': String(!app.newRemove), onclick: () => { app.newRemove = false; app.emit('panel'); } }, icon('plus', 'mini'), 'Add light'),
+          h('button', { type: 'button', class: app.newRemove ? 'on' : '', 'aria-pressed': String(app.newRemove), onclick: () => { app.newRemove = true; app.emit('panel'); } }, icon('minus', 'mini'), 'Cut away')),
+        h('ul', { class: 'keys' },
+          h('li', {}, h('kbd', {}, 'C'), ' Circle and ', h('kbd', {}, 'R'), ' Square: drag to draw'),
+          h('li', {}, h('kbd', {}, 'P'), ' Points: click around, Enter to finish'),
+          h('li', {}, h('kbd', {}, 'V'), ' Move: drag a shape on this drawing to key it')))),
+    s ? section(`Shape ${s.id}`,
+      slider('Edge softness', s.soft, 0, 60, (v) => app.editShape(s, { soft: v }), ' px'),
+      slider('Strength', s.strength, 0, 100, (v) => app.editShape(s, { strength: v }), '%'),
+      slider('Size', Math.round(app.placeNow(s).scale * 100), 20, 300, (v) => { const k = app.placeNow(s); app.placeShape(s, { dx: k.dx, dy: k.dy, scale: v / 100 }); }, '%'),
+      toggle('Cuts light away', s.remove, (v) => app.editShape(s, { remove: v })),
+      h('p', { class: 'muted small' }, `${s.keys.length} key${s.keys.length > 1 ? 's' : ''}. ${s.keys.some((k) => k.at === app.ei) ? 'This drawing has a key.' : 'Moving it here adds a key on this drawing.'}`),
+      h('div', { class: 'row' }, btn(s.keys.some((k) => k.at === app.ei) ? 'Remove key' : 'Add key', () => toast(app.toggleKey()), 'key'), btn('Delete', () => app.deleteShape(), 'trash')))
+      : h('p', { class: 'muted small pad' }, l.covers ? '' : 'Draw a shape, or click one with Move (V) to change it.'),
+    section('Compare', toggle('Hide all light (before)', app.view.unlit, (v) => { app.view.unlit = v; app.emit('canvas'); }, 'Shortcut U'),
+      toggle('Grey', app.view.grey, (v) => { app.view.grey = v; app.emit('canvas'); })),
+  ];
+}
+
+// ---- Send
+
+function sendPanel(app: App, host: PanelHost): Node[] {
+  const p = app.project!, c = app.exportChoice;
+  const frames = app.frames;
+  const from = h('input', { type: 'number', min: 1, max: frames, value: p.range[0], 'aria-label': 'First frame' }) as HTMLInputElement;
+  const to = h('input', { type: 'number', min: 1, max: frames, value: p.range[1], 'aria-label': 'Last frame' }) as HTMLInputElement;
+  const setRange = () => {
+    const a = Math.max(1, Math.min(frames, Number(from.value) || 1)), b = Math.max(a, Math.min(frames, Number(to.value) || frames));
+    p.range = [a, b]; app.emit('timeline');
+  };
+  from.addEventListener('change', setRange); to.addEventListener('change', setRange);
+  return [
+    section('Layers to export',
+      toggle('Line (your drawing)', c.line, (v) => { c.line = v; }),
+      toggle('Colour', c.color, (v) => { c.color = v; }),
+      ...p.lights.filter((l) => l.on).map((l) => toggle(l.name, c.lights[l.id] !== false, (v) => { c.lights[l.id] = v; })),
+      toggle('Combined picture too', c.combined, (v) => { c.combined = v; })),
+    section('Frames', h('div', { class: 'row range' }, h('label', {}, 'From ', from), h('label', {}, 'to ', to), btn('All', () => { p.range = [1, frames]; app.emit('all'); }))),
+    section('Export',
+      btn('PNG layers (ZIP)', async () => {
+        const b = busy('Making pictures');
+        try {
+          const zip = await exportPngLayers(p, c, b.set);
+          download(zip, `${p.name.replace(/[^\w-]+/g, '_') || 'shot'}_layers.zip`);
+          toast('Exported. Open README.txt in the ZIP for the stacking order.');
+        } catch (e) { toast(`Export failed: ${(e as Error).message}`); } finally { b.close(); }
+      }, 'zip', 'btn primary wide'),
+      btn('Save project (.tiedown)', host.save, 'save', 'btn wide'),
+      h('p', { class: 'muted small' }, 'Keep both files: your .2dope or pictures, and the .tiedown project with every swatch, shape and key.')),
+    section('Coming next',
+      h('ul', { class: 'soon' },
+        h('li', {}, 'MP4 video export'),
+        h('li', {}, 'Sending colour and light back into your .2dope as a precomp'),
+        h('li', {}, 'Video import and a web link to share'))),
+  ];
+}

@@ -1,0 +1,6 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    { "name": "tiedown", "runtimeExecutable": "npm", "runtimeArgs": ["--prefix", "beta", "run", "dev"], "port": 5190 }
+  ]
+}

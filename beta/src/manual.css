@@ -1,0 +1,26 @@
+.manual { display: grid; grid-template-columns: 220px 1fr; max-width: 1100px; margin: 0 auto; gap: 36px; padding: 0 24px 60px; }
+.manual-top { display: flex; align-items: center; justify-content: space-between; padding: 14px 24px; border-bottom: 1px solid var(--line); margin-bottom: 26px; background: var(--panel); }
+.manual nav { position: sticky; top: 16px; align-self: start; display: grid; gap: 2px; }
+.manual nav a { color: var(--muted); text-decoration: none; padding: 5px 10px; border-radius: 8px; font-weight: 600; }
+.manual nav a:hover { background: var(--panel-2); color: var(--text); }
+.manual nav .sub { padding-left: 22px; font-weight: 400; font-size: 13px; }
+.manual article { max-width: 760px; font-size: 15.5px; line-height: 1.6; }
+.manual h1 { font-size: 28px; margin-bottom: 10px; }
+.manual h2 { font-size: 21px; margin: 46px 0 10px; padding-top: 8px; scroll-margin-top: 16px; }
+.manual h3 { font-size: 17px; margin: 24px 0 6px; }
+.manual p { margin: 8px 0; }
+.manual .lead { font-size: 18px; color: var(--muted); }
+.m-art { display: block; aspect-ratio: 240 / 130; border-radius: 10px; overflow: hidden; border: 1px solid var(--line); line-height: 0; margin: 14px 0; max-width: 560px; }
+.m-art svg { width: 100%; height: 100%; display: block; }
+.m-icon { width: 20px; height: 20px; vertical-align: -4px; margin-right: 2px; }
+.manual table { border-collapse: collapse; width: 100%; margin: 10px 0; font-size: 14.5px; }
+.manual th, .manual td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.manual th { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+.tip { border-left: 4px solid var(--accent); background: var(--panel); padding: 10px 14px; border-radius: 0 10px 10px 0; margin: 14px 0; }
+.tip b { color: var(--accent); }
+.warn { border-left-color: var(--flag); }
+.warn b { color: var(--flag); }
+.steps5 { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; margin: 18px 0; }
+.steps5 .m-art { margin: 0 0 4px; border-width: 1px; }
+.steps5 a { color: inherit; text-decoration: none; font-weight: 700; font-size: 14px; }
+@media (max-width: 820px) { .manual { grid-template-columns: 1fr; } .manual nav { position: static; } .steps5 { grid-template-columns: repeat(2, 1fr); } }

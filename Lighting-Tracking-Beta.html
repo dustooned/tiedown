@@ -1,0 +1,307 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Lighting Study · Tracking Beta</title>
+<style>
+  :root{color-scheme:dark;--bg:#17191d;--card:#22252b;--line:#393d46;--ink:#f5eee1;--muted:#b7b7bd;--accent:#ffca80}
+  *{box-sizing:border-box} body{margin:0;background:var(--bg);color:var(--ink);font:15px system-ui,sans-serif}
+  main{max-width:1140px;margin:auto;padding:clamp(18px,4vw,48px)} h1{font-size:clamp(28px,5vw,50px);letter-spacing:-.045em;margin:0 0 8px} p{margin:0;color:var(--muted);line-height:1.5}
+  header{margin-bottom:24px}.views{display:grid;grid-template-columns:1fr 1fr;gap:14px}.panel,.deck{border:1px solid var(--line);border-radius:14px;background:var(--card);overflow:hidden}.label{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 14px;font-weight:650}.label span{font-weight:400;color:var(--muted);font-size:13px}canvas{display:block;width:100%;height:auto;background:#253443}.deck{margin-top:14px;padding:14px}.row{display:flex;align-items:center;gap:9px;flex-wrap:wrap;margin-bottom:12px}.row:last-child{margin-bottom:0}
+  button{font:inherit;min-height:38px;padding:6px 12px;border:1px solid var(--line);border-radius:7px;background:#2d3037;color:var(--ink);cursor:pointer}button:hover{border-color:var(--accent)}button[aria-pressed=true],#play{background:var(--accent);color:#211a15;border-color:var(--accent)}button:disabled{opacity:.45;cursor:default}button:focus-visible,input:focus-visible{outline:2px solid #fff;outline-offset:3px}
+  #scrub{flex:1;min-width:130px;accent-color:var(--accent)} output{font-variant-numeric:tabular-nums;color:var(--accent);min-width:125px}label{display:inline-flex;align-items:center;gap:7px;color:var(--muted)}.options{gap:16px}input[type=checkbox]{accent-color:var(--accent)}#note{min-height:3em}.events{display:flex;gap:7px;flex-wrap:wrap}.events button{font-size:13px;min-height:32px}#passAmount{width:90px;accent-color:var(--accent)}.caps{font-size:13px}
+  @media(max-width:650px){.views{grid-template-columns:1fr}.label{flex-wrap:wrap}}
+</style>
+<main>
+  <header>
+    <h1>Lighting study</h1>
+    <p>One original 48-frame shot at 24 fps. Compare lighting that follows a keyed head with lighting that follows pixels in the flat drawing.</p>
+  </header>
+  <section class="views" aria-label="Lighting comparison">
+    <div class="panel"><div class="label">Keyed motion <span>Transform + pose correction</span></div><canvas id="keyed" width="460" height="350" aria-label="Character lit using keyed motion"></canvas></div>
+    <div class="panel"><div class="label">Pixel tracking <span id="confidence">Analyzing</span></div><canvas id="tracked" width="460" height="350" aria-label="Character lit using a pixel track"></canvas></div>
+  </section>
+  <section class="deck" aria-label="Timeline and lighting controls">
+    <div class="row">
+      <button id="play" aria-label="Play">Play</button><button id="previous" aria-label="Previous frame">−1</button><button id="next" aria-label="Next frame">+1</button>
+      <input id="scrub" type="range" min="1" max="48" value="1" aria-label="Frame"><output id="counter" for="scrub"></output>
+    </div>
+    <div class="row events" aria-label="Jump to a drawing">
+      <button data-frame="1">Hold</button><button data-frame="15">Turn</button><button data-frame="23">Blink</button><button data-frame="29">Mouth change</button><button data-frame="37">Hand crosses</button><button data-frame="45">Reappear</button>
+    </div>
+    <div class="row options">
+      <label><input type="checkbox" id="shadow" checked> Shadow</label>
+      <label><input type="checkbox" id="ambient" checked> Ambient</label>
+      <label><input type="checkbox" id="bounce" checked> Bounce</label>
+      <label><input type="checkbox" id="guides"> Mattes and track</label>
+      <label>Ambient strength <input id="passAmount" type="range" min="0" max="100" value="65" aria-label="Ambient strength"></label>
+    </div>
+    <div class="row"><button id="correct">Apply pose correction here</button><button id="clear" disabled>Clear corrections</button></div>
+    <p id="note" aria-live="polite"></p>
+    <p class="caps">The demo matches a brow patch for translation. The correction button uses the known demo pose on the selected frame so you can preview the difference.</p>
+  </section>
+</main>
+<script>
+const width = 460, height = 350, fps = 24, total = 48;
+const byId = (id) => document.getElementById(id);
+const controls = Object.fromEntries(['keyed','tracked','play','previous','next','scrub','counter','shadow','ambient','bounce','guides','passAmount','confidence','note','correct','clear'].map((id) => [id, byId(id)]));
+const reference = document.createElement('canvas');
+reference.width = width;
+reference.height = height;
+const scanner = reference.getContext('2d', {willReadFrequently:true});
+const keyedContext = controls.keyed.getContext('2d');
+const trackedContext = controls.tracked.getContext('2d');
+const face = new Path2D('M-62 -38C-64 -79 -29 -104 19 -97C66 -91 78 -59 69 -14L76 16C75 29 61 33 52 41C40 75 12 92 -15 83C-42 76 -61 48 -62 17Z');
+const hair = new Path2D('M-63 28C-91 -21 -75 -75 -52 -89C-53 -119 -18 -124 3 -109C21 -126 66 -106 76 -79C66 -82 63 -72 68 -61C35 -76 14 -81 -4 -68C-27 -53 -49 -68 -51 -35C-51 -16 -57 6 -63 28Z');
+const coat = new Path2D('M-167 137C-145 83 -108 67 -52 65L-13 87L44 66C107 74 143 100 167 137L180 194H-180Z');
+const anchor = {x: 244, y: 132};
+let current = 1, playing = false, startTime = 0, startFrame = 1, last = 1, playbackRequest = null;
+const corrections = new Set();
+
+function pose(frame) {
+  const turn = Math.min(1, Math.max(0, (frame - 8) / 13));
+  const settle = Math.max(0, (frame - 42) / 6);
+  return {
+    x: 230 + 27 * turn - 6 * settle, y: 171 - 5 * turn,
+    angle: -0.055 + 0.19 * turn - 0.055 * settle, turn,
+    blink: frame >= 22 && frame <= 24,
+    mouth: frame >= 27 && frame <= 32,
+    hand: frame >= 33 && frame <= 42,
+    frame,
+  };
+}
+
+function fill(g, color, path) {
+  g.fillStyle = color;
+  g.fill(typeof path === 'string' ? new Path2D(path) : path);
+}
+
+function ellipse(g, x, y, rx, ry, color) {
+  g.beginPath();
+  g.ellipse(x, y, rx, ry, 0, 0, Math.PI * 2);
+  g.fillStyle = color;
+  g.fill();
+}
+
+function place(g, p) {
+  g.translate(p.x, p.y);
+  g.rotate(p.angle);
+}
+
+function scenery(g) {
+  const sky = g.createLinearGradient(0,0,0,height);
+  sky.addColorStop(0,'#354e61');
+  sky.addColorStop(1,'#9c8971');
+  g.fillStyle = sky;
+  g.fillRect(0,0,width,height);
+  ellipse(g, 371, 74, 31, 31, '#ecb776');
+  fill(g,'#526777','M0 178L69 115L130 152L197 115L306 213L376 159L460 201V350H0Z');
+  fill(g,'#3f525e','M0 229L89 186L159 215L221 197L321 255L460 196V350H0Z');
+}
+
+function facialDetails(g,p) {
+  fill(g,'#37252b','M-43 -31Q-28 -43 -13 -35L-15 -29Q-28 -32 -42 -26Z');
+  fill(g,'#37252b','M10 -35Q29 -46 47 -36L46 -29Q29 -34 11 -27Z');
+  for (const x of [-27, 27]) {
+    ellipse(g,x,-17,14,p.blink ? 2.4 : 10,'#34262b');
+    if (!p.blink) {
+      ellipse(g,x,-18,12,8,'#fff1d8');
+      ellipse(g,x + 4,-18,5.1,6.2,'#412c35');
+      ellipse(g,x + 5.5,-20,1.6,1.6,'#fff7e8');
+    }
+  }
+  fill(g,'#b16a5d','M2 -18Q0 -3 -9 13Q-6 20 8 16Q16 13 10 7L7 12Q0 15 -4 12Z');
+  if (p.mouth) {
+    fill(g,'#532d3b','M-17 34Q5 22 26 37Q16 64 -4 59Q-15 53 -17 34Z');
+    fill(g,'#f9e4bd','M-14 35Q3 26 22 37Q7 43 -13 39Z');
+  } else fill(g,'#793f48','M-17 43Q4 35 25 40Q13 47 -16 46Z');
+  for (const x of [-38,-31,35,42]) ellipse(g,x,16 + (x%3),1.3,1.3,'#a86758');
+}
+
+function hand(g,p) {
+  if (!p.hand) return;
+  g.save();
+  g.translate(220 + (p.frame - 37) * 15, 156);
+  g.rotate(-0.5);
+  fill(g,'#284d54','M-27 53L54 55L116 230H22Z');
+  fill(g,'#a96858','M-25 49C-40 35 -47 12 -53 -3Q-58 -13 -50 -17Q-42 -18 -34 -6L-24 7L-35 -32Q-36 -43 -28 -44Q-20 -44 -14 -33L-4 -9L-13 -42Q-14 -52 -5 -54Q2 -55 7 -45L19 -12L15 -34Q14 -46 22 -46Q31 -46 34 -33L46 1Q55 26 42 57L-9 65Z');
+  g.restore();
+}
+
+function lighting(g,p,motion,settings) {
+  g.save();
+  place(g,p);
+  g.clip(face);
+  g.rotate(-p.angle);
+  g.translate(-p.x,-p.y);
+  place(g,motion);
+  const edge = 9 + motion.turn * 16;
+  if (settings.shadow) {
+    const shade = g.createLinearGradient(edge-23,0,edge+16,0);
+    shade.addColorStop(0,'#442d5c98');
+    shade.addColorStop(0.65,'#a354666f');
+    shade.addColorStop(1,'#d9845900');
+    fill(g,shade,'M-200 -150H'+(edge+19)+'Q'+(edge-18)+' -24 '+(edge+14)+' 8T'+(edge+17)+' 150H-200Z');
+  }
+  if (settings.ambient) {
+    g.save();
+    g.globalAlpha = settings.ambientAmount;
+    const glow = g.createRadialGradient(-33,-36,0,-33,-36,61);
+    glow.addColorStop(0,'#b4e6ff9e');
+    glow.addColorStop(1,'#a1cfff00');
+    fill(g,glow,'M-105 -110H30V19H-105Z');
+    g.restore();
+  }
+  if (settings.bounce) {
+    const bounce = g.createRadialGradient(5,23,1,5,23,24);
+    bounce.addColorStop(0,'#ffe894a6');
+    bounce.addColorStop(1,'#ffe89400');
+    fill(g,bounce,'M-22 8H32V48H-22Z');
+  }
+  g.restore();
+}
+
+function render(g,p,motion,settings) {
+  scenery(g);
+  g.save();
+  place(g,p);
+  fill(g,'#315a5b',coat);
+  fill(g,'#193843','M-70 79L-5 108L57 75L40 112L14 145L-50 121Z');
+  ellipse(g,-62,13,15,23,'#b57462');
+  fill(g,'#ecab80',face);
+  g.restore();
+  if (settings) lighting(g,p,motion,settings);
+  g.save();
+  place(g,p);
+  fill(g,'#443342',hair);
+  fill(g,'#71504f','M-62 -53Q-62 -101 -20 -108Q-35 -94 -17 -88Q16 -115 58 -89Q14 -98 -8 -72Q-38 -63 -62 -53Z');
+  facialDetails(g,p);
+  g.restore();
+  hand(g,p);
+}
+
+function sample(frame) {
+  render(scanner,pose(frame),null,null);
+  return scanner.getImageData(0,0,width,height).data;
+}
+
+function buildTracks() {
+  const first = sample(1);
+  const taps = [];
+  for (let y=-12;y<=12;y+=2) for (let x=-13;x<=13;x+=2) {
+    const offset = ((anchor.y+y)*width+anchor.x+x)*4;
+    taps.push({x,y,r:first[offset],g:first[offset+1],b:first[offset+2]});
+  }
+  const tracks = [];
+  let previous = {dx:0,dy:0};
+  for (let frame=1;frame<=total;frame++) {
+    const pixels = frame === 1 ? first : sample(frame);
+    let best = {score:Infinity,dx:0,dy:0};
+    for (let dy=-16;dy<=15;dy++) for (let dx=-5;dx<=40;dx++) {
+      let score = 0;
+      for (const tap of taps) {
+        const offset = ((anchor.y+tap.y+dy)*width+anchor.x+tap.x+dx)*4;
+        score += Math.abs(pixels[offset]-tap.r)+Math.abs(pixels[offset+1]-tap.g)+Math.abs(pixels[offset+2]-tap.b);
+      }
+      if (score < best.score) best = {score,dx,dy};
+    }
+    const meanError = best.score / (3*taps.length);
+    const reliable = meanError < 15;
+    if (reliable) previous = best;
+    tracks.push({...previous,reliable,meanError});
+  }
+  return tracks;
+}
+
+const tracks = buildTracks();
+
+function guides(g,p,x,y) {
+  g.save();
+  place(g,p);
+  g.strokeStyle = '#f7da9c';
+  g.setLineDash([5,4]);
+  g.lineWidth = 1.5;
+  g.stroke(face);
+  g.restore();
+  g.save();
+  g.strokeStyle = '#8df3ef';
+  g.strokeRect(x-13,y-12,26,24);
+  g.beginPath();
+  g.moveTo(x-5,y); g.lineTo(x+5,y);
+  g.moveTo(x,y-5); g.lineTo(x,y+5);
+  g.stroke();
+  g.restore();
+}
+
+function update(frame) {
+  current = frame;
+  const p = pose(frame);
+  const t = tracks[frame-1];
+  const first = pose(1);
+  const corrected = corrections.has(frame);
+  const motion = corrected ? p : {...first,x:first.x+t.dx,y:first.y+t.dy};
+  const settings = {shadow:controls.shadow.checked,ambient:controls.ambient.checked,bounce:controls.bounce.checked,ambientAmount:Number(controls.passAmount.value)/100};
+  render(keyedContext,p,p,settings);
+  render(trackedContext,p,motion,settings);
+  if (controls.guides.checked) {
+    const delta = p.angle-first.angle, ax = anchor.x-first.x, ay = anchor.y-first.y;
+    const trueX = p.x+ax*Math.cos(delta)-ay*Math.sin(delta);
+    const trueY = p.y+ax*Math.sin(delta)+ay*Math.cos(delta);
+    guides(keyedContext,p,trueX,trueY);
+    guides(trackedContext,p,corrected ? trueX : anchor.x+t.dx,corrected ? trueY : anchor.y+t.dy);
+  }
+  const status = corrected ? 'Pose correction' : t.reliable ? 'Patch matched' : 'Review · holding last match';
+  controls.confidence.textContent = status;
+  controls.confidence.dataset.error = t.meanError.toFixed(2);
+  controls.counter.value = 'Frame '+String(frame).padStart(2,'0')+' / 48';
+  controls.scrub.value = frame;
+  controls.correct.disabled = corrected;
+  controls.clear.disabled = corrections.size === 0;
+  controls.note.textContent = corrected ? 'The selected frame now uses the known demo pose. Other frames retain their own pixel match.' :
+    !t.reliable ? 'The brow patch changed too much. The tracker holds its last reliable position and flags this frame.' :
+    p.blink || p.mouth ? 'The drawing swaps eyes or mouth shapes. The brow track can still match while a local lighting correction changes.' :
+    p.turn > 0 ? 'The brow match follows translation. Compare the shadow boundary as the keyed head rotates and the pose correction changes.' :
+    'Both views start with the same lighting. Turn on guides to see the face matte and the tracked brow patch.';
+}
+
+function pause() {
+  playing = false;
+  if (playbackRequest !== null) cancelAnimationFrame(playbackRequest);
+  playbackRequest = null;
+  controls.play.textContent = 'Play';
+  controls.play.setAttribute('aria-label','Play');
+}
+
+function tick(now) {
+  if (!playing) return;
+  const frame = ((startFrame-1+Math.floor((now-startTime)*fps/1000))%total)+1;
+  if (frame !== last) update(frame);
+  last = frame;
+  playbackRequest = requestAnimationFrame(tick);
+}
+
+controls.play.onclick = () => {
+  if (playing) {pause();return;}
+  playing = true;
+  startTime = performance.now();
+  startFrame = last = current;
+  controls.play.textContent = 'Pause';
+  controls.play.setAttribute('aria-label','Pause');
+  playbackRequest = requestAnimationFrame(tick);
+};
+
+function seek(frame) {
+  pause();
+  update(Math.min(total,Math.max(1,frame)));
+}
+
+controls.previous.onclick = () => seek(current-1);
+controls.next.onclick = () => seek(current+1);
+controls.scrub.oninput = () => seek(Number(controls.scrub.value));
+for (const button of document.querySelectorAll('[data-frame]')) button.onclick = () => seek(Number(button.dataset.frame));
+for (const key of ['shadow','ambient','bounce','guides','passAmount']) controls[key].oninput = () => update(current);
+controls.correct.onclick = () => {corrections.add(current);update(current);};
+controls.clear.onclick = () => {corrections.clear();update(current);};
+update(1);
+</script>
+</html>

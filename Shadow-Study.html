@@ -1,0 +1,854 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Shadow Study</title>
+<style>
+  :root{color-scheme:dark;--bg:#14191b;--panel:#1c2426;--deep:#101617;--line:#384548;--text:#f0eee4;--muted:#aabbbb;--accent:#bde6a0;--warn:#f0ba79}
+  *{box-sizing:border-box} body{margin:0;background:var(--bg);color:var(--text);font:14px system-ui,sans-serif}
+  main{max-width:1460px;margin:auto;padding:clamp(12px,3vw,36px)}
+  header{display:flex;align-items:flex-end;justify-content:space-between;gap:14px;flex-wrap:wrap;margin-bottom:18px}
+  h1,h2,p{margin:0} h1{font-size:clamp(29px,5vw,47px);font-weight:720;letter-spacing:-.06em;line-height:1}
+  h2{font-size:15px} p,small{color:var(--muted);line-height:1.5}
+  button,select{font:inherit;color:var(--text);border:1px solid var(--line);border-radius:6px;background:#293336;padding:8px 11px;cursor:pointer}
+  button:hover,select:hover{border-color:var(--accent)}button:disabled,select:disabled{opacity:.45;cursor:default}
+  button[aria-pressed=true],.primary{background:var(--accent);color:#172118;border-color:var(--accent)}
+  :focus-visible{outline:2px solid var(--accent);outline-offset:2px} input[type=range],input[type=checkbox]{accent-color:var(--accent)}
+  .flex{display:flex;align-items:center;flex-wrap:wrap;gap:8px}.spread{justify-content:space-between}.strong{color:var(--text)}
+  .workspace{display:grid;grid-template-columns:minmax(0,1fr) minmax(235px,290px);gap:12px}
+  .panel{background:var(--panel);border:1px solid var(--line);border-radius:10px;overflow:hidden}
+  .toolbar,.timeline,.section{padding:12px}.toolbar,.section:not(:last-child){border-bottom:1px solid var(--line)}
+  .stage{background:var(--deep);height:min(59vh,670px);min-height:270px;display:grid;place-items:center;padding:10px;overflow:hidden}
+  canvas{display:block;max-width:100%;max-height:100%;height:auto;width:auto;object-fit:contain;touch-action:none;background:conic-gradient(#263537 25%,#1d292b 0 50%,#263537 0 75%,#1d292b 0) 0 0/20px 20px}
+  .timeline{border-top:1px solid var(--line)}#frame{flex:1;min-width:115px} #time{min-width:100px;font:13px ui-monospace,monospace;color:var(--accent)}
+  #markers{margin-top:8px;min-height:20px;display:flex;gap:5px;flex-wrap:wrap} #markers button{padding:3px 6px;font-size:11px}
+  #status{margin-top:12px;min-height:24px;font-size:13px} #status[data-warning=true]{color:var(--warn)}
+  .section{display:grid;gap:9px}.section label{display:flex;align-items:center;justify-content:space-between;gap:8px;color:var(--muted)}
+  .section input[type=range]{width:105px}.section output{color:var(--text);min-width:36px;text-align:right}
+  .inline{display:flex;align-items:center;gap:6px}#shape{width:100%} .muted{color:var(--muted)} .hidden{display:none!important}
+  @media(max-width:730px){.workspace{grid-template-columns:1fr}.stage{height:min(55vh,500px)}.section{gap:8px}}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div><h1>Shadow Study</h1><p>2D character lighting · 24 fps</p></div>
+    <div class="flex" aria-label="Project">
+      <button id="sample">Sample shot</button><button id="open">Open project</button><button id="save">Save project</button>
+      <button id="exportFrame">Export PNG</button><button id="exportSequence">Export sequence</button>
+    </div>
+  </header>
+  <div class="workspace">
+    <section class="panel" aria-label="Viewer and timeline">
+      <div class="toolbar flex spread">
+        <div class="flex"><strong id="shotName">Sample shot</strong><span id="shotInfo" class="muted"></span></div>
+        <div class="flex"><button id="flat" aria-pressed="false">Flats</button><button id="matteView" aria-pressed="false">Matte</button><button id="guides" aria-pressed="true">Handles</button></div>
+      </div>
+      <div class="stage"><canvas id="viewer" width="460" height="350" aria-label="Character lighting editor"></canvas></div>
+      <div class="timeline">
+        <div class="flex"><button id="play" class="primary">Play</button><button id="previous" aria-label="Previous frame">−1</button><button id="next" aria-label="Next frame">+1</button><input id="frame" type="range" min="1" max="48" value="1" aria-label="Frame"><output id="time" for="frame"></output></div>
+        <div id="markers" aria-label="Jump to key, review, or sample frame"></div>
+      </div>
+    </section>
+    <aside class="panel" aria-label="Lighting controls">
+      <section class="section">
+        <h2>Artwork</h2>
+        <div class="flex"><button id="importArt">Import flats</button><button id="importMatte">Import mattes</button></div>
+        <small id="matteInfo"></small>
+      </section>
+      <section class="section">
+        <h2>Shadow pass</h2>
+        <label>Color <input id="color" type="color" value="#503766"></label>
+        <label>Strength <span class="inline"><input id="strength" type="range" min="0" max="100" value="65"><output id="strengthValue" for="strength"></output></span></label>
+        <div class="flex"><button id="strengthKey">Key strength</button><button id="clearStrength">Remove key</button></div>
+        <select id="shape" aria-label="Selected shadow shape"></select>
+        <div class="flex"><button id="draw" aria-pressed="false">Draw shape</button><button id="finish" disabled>Close shape</button><button id="removeShape">Delete</button></div>
+        <label>Shape mode <select id="mode"><option value="add">Add</option><option value="subtract">Subtract</option></select></label>
+        <label>Feather <span class="inline"><input id="feather" type="range" min="0" max="100" value="16"><output id="featherValue" for="feather"></output></span></label>
+        <div class="flex"><button id="shapeKey">Key shape</button><button id="unkey">Remove key</button><button id="undo">Undo</button></div>
+      </section>
+      <section class="section">
+        <h2>Follow artwork</h2>
+        <label>Motion <select id="motion"><option value="none">Frame coordinates</option><option value="sample">Sample rig</option><option value="track">Pixel translation</option></select></label>
+        <div class="flex"><button id="track" aria-pressed="false">Pick track point</button><button id="previousReview">Previous flag</button><button id="review">Next flag</button></div>
+        <small id="trackInfo"></small>
+      </section>
+    </aside>
+  </div>
+  <p id="status" role="status"></p>
+  <input id="artFiles" type="file" accept="image/png,image/webp,image/jpeg" multiple hidden>
+  <input id="matteFiles" type="file" accept="image/png,image/webp,image/jpeg" multiple hidden>
+  <input id="projectFile" type="file" accept=".json,application/json" hidden>
+</main>
+<script>
+'use strict';
+const fps = 24;
+const byId = (name) => document.getElementById(name);
+const ui = Object.fromEntries([...document.querySelectorAll('[id]')].map((element) => [element.id, element]));
+const sampleShot = (() => {
+
+const width=460, height=350;
+const face = new Path2D('M-62 -38C-64 -79 -29 -104 19 -97C66 -91 78 -59 69 -14L76 16C75 29 61 33 52 41C40 75 12 92 -15 83C-42 76 -61 48 -62 17Z');
+const hair = new Path2D('M-63 28C-91 -21 -75 -75 -52 -89C-53 -119 -18 -124 3 -109C21 -126 66 -106 76 -79C66 -82 63 -72 68 -61C35 -76 14 -81 -4 -68C-27 -53 -49 -68 -51 -35C-51 -16 -57 6 -63 28Z');
+const coat = new Path2D('M-167 137C-145 83 -108 67 -52 65L-13 87L44 66C107 74 143 100 167 137L180 194H-180Z');
+function pose(frame) {
+  const turn = Math.min(1, Math.max(0, (frame - 8) / 13));
+  const settle = Math.max(0, (frame - 42) / 6);
+  return {
+    x: 230 + 27 * turn - 6 * settle, y: 171 - 5 * turn,
+    angle: -0.055 + 0.19 * turn - 0.055 * settle, turn,
+    blink: frame >= 22 && frame <= 24,
+    mouth: frame >= 27 && frame <= 32,
+    hand: frame >= 33 && frame <= 42,
+    frame,
+  };
+}
+
+function fill(g, color, path) {
+  g.fillStyle = color;
+  g.fill(typeof path === 'string' ? new Path2D(path) : path);
+}
+
+function ellipse(g, x, y, rx, ry, color) {
+  g.beginPath();
+  g.ellipse(x, y, rx, ry, 0, 0, Math.PI * 2);
+  g.fillStyle = color;
+  g.fill();
+}
+
+function place(g, p) {
+  g.translate(p.x, p.y);
+  g.rotate(p.angle);
+}
+
+function scenery(g) {
+  const sky = g.createLinearGradient(0,0,0,height);
+  sky.addColorStop(0,'#354e61');
+  sky.addColorStop(1,'#9c8971');
+  g.fillStyle = sky;
+  g.fillRect(0,0,width,height);
+  ellipse(g, 371, 74, 31, 31, '#ecb776');
+  fill(g,'#526777','M0 178L69 115L130 152L197 115L306 213L376 159L460 201V350H0Z');
+  fill(g,'#3f525e','M0 229L89 186L159 215L221 197L321 255L460 196V350H0Z');
+}
+
+function facialDetails(g,p) {
+  fill(g,'#37252b','M-43 -31Q-28 -43 -13 -35L-15 -29Q-28 -32 -42 -26Z');
+  fill(g,'#37252b','M10 -35Q29 -46 47 -36L46 -29Q29 -34 11 -27Z');
+  for (const x of [-27, 27]) {
+    ellipse(g,x,-17,14,p.blink ? 2.4 : 10,'#34262b');
+    if (!p.blink) {
+      ellipse(g,x,-18,12,8,'#fff1d8');
+      ellipse(g,x + 4,-18,5.1,6.2,'#412c35');
+      ellipse(g,x + 5.5,-20,1.6,1.6,'#fff7e8');
+    }
+  }
+  fill(g,'#b16a5d','M2 -18Q0 -3 -9 13Q-6 20 8 16Q16 13 10 7L7 12Q0 15 -4 12Z');
+  if (p.mouth) {
+    fill(g,'#532d3b','M-17 34Q5 22 26 37Q16 64 -4 59Q-15 53 -17 34Z');
+    fill(g,'#f9e4bd','M-14 35Q3 26 22 37Q7 43 -13 39Z');
+  } else fill(g,'#793f48','M-17 43Q4 35 25 40Q13 47 -16 46Z');
+  for (const x of [-38,-31,35,42]) ellipse(g,x,16 + (x%3),1.3,1.3,'#a86758');
+}
+
+function hand(g,p) {
+  if (!p.hand) return;
+  g.save();
+  g.translate(220 + (p.frame - 37) * 15, 156);
+  g.rotate(-0.5);
+  fill(g,'#284d54','M-27 53L54 55L116 230H22Z');
+  fill(g,'#a96858','M-25 49C-40 35 -47 12 -53 -3Q-58 -13 -50 -17Q-42 -18 -34 -6L-24 7L-35 -32Q-36 -43 -28 -44Q-20 -44 -14 -33L-4 -9L-13 -42Q-14 -52 -5 -54Q2 -55 7 -45L19 -12L15 -34Q14 -46 22 -46Q31 -46 34 -33L46 1Q55 26 42 57L-9 65Z');
+  g.restore();
+}
+
+
+function art(g,frame) {
+  const p=pose(frame);
+  scenery(g);
+  g.save();
+  place(g,p);
+  fill(g,'#315a5b',coat);
+  fill(g,'#193843','M-70 79L-5 108L57 75L40 112L14 145L-50 121Z');
+  ellipse(g,-62,13,15,23,'#b57462');
+  fill(g,'#ecab80',face);
+  fill(g,'#443342',hair);
+  fill(g,'#71504f','M-62 -53Q-62 -101 -20 -108Q-35 -94 -17 -88Q16 -115 58 -89Q14 -98 -8 -72Q-38 -63 -62 -53Z');
+  facialDetails(g,p);
+  g.restore();
+  hand(g,p);
+}
+
+function matte(g,frame) {
+  const p=pose(frame);
+  g.save();
+  place(g,p);
+  fill(g,'#fff',face);
+  g.globalCompositeOperation='destination-out';
+  fill(g,'#fff',hair);
+  if (!p.blink) for (const x of [-27,27]) ellipse(g,x,-17,14,10,'#fff');
+  if (p.mouth) fill(g,'#fff','M-17 34Q5 22 26 37Q16 64 -4 59Q-15 53 -17 34Z');
+  g.restore();
+  g.save();
+  g.globalCompositeOperation='destination-out';
+  hand(g,p);
+  g.restore();
+}
+return {pose,art,matte};
+
+})();
+
+const pixelRead = {willReadFrequently:true};
+const surfaces = Object.fromEntries(['art','matte','shape','coverage','light','output','pixels'].map((name) => {
+  const canvas = document.createElement('canvas');
+  return [name, canvas.getContext('2d', name === 'pixels' ? pixelRead : undefined)];
+}));
+const viewer = ui.viewer.getContext('2d');
+const copy = (value) => structuredClone(value);
+const identity = () => ({x:0,y:0,angle:0});
+const pointDistance = (a,b) => Math.hypot(a.x-b.x,a.y-b.y);
+let project, artwork = [], mattes = [], frame = 1, selected = 0, draft = null, drag = null;
+let overlay = 'lit', handles = true, picking = false, busy = false, history = [], playback = null;
+let strengthPreview = null, featherPreview = null;
+
+function sampleProject() {
+  return {
+    version:1, name:'Sample shot', source:'sample', images:[], mattes:[],
+    color:'#684971', strength:72, strengthKeys:[], motion:'sample', tracking:null,
+    shapes:[{
+      name:'Cheek shadow', mode:'add', feather:16,
+      points:[{x:77,y:56},{x:217,y:55},{x:244,y:116},{x:219,y:178},{x:248,y:250},{x:149,y:273},{x:78,y:217}],
+      keys:[{frame:19,points:[{x:77,y:56},{x:212,y:55},{x:233,y:115},{x:212,y:184},{x:229,y:253},{x:149,y:273},{x:78,y:217}]}],
+    }],
+  };
+}
+
+function size() {
+  return project.source === 'sample' ? {width:460,height:350} : artwork[0];
+}
+
+function frameCount() {
+  return project.source === 'sample' ? 48 : artwork.length;
+}
+
+function notify(message, warning = false) {
+  ui.status.textContent = message;
+  ui.status.dataset.warning = String(warning);
+}
+
+function resetCanvas(context,width,height) {
+  const canvas=context.canvas;
+  if (canvas.width!==width || canvas.height!==height) {
+    canvas.width=width;
+    canvas.height=height;
+  }
+  context.setTransform(1,0,0,1,0,0);
+  context.globalAlpha=1;
+  context.globalCompositeOperation='source-over';
+  context.filter='none';
+  context.clearRect(0,0,width,height);
+}
+
+function setProject(data, art = [], masks = []) {
+  pause();
+  project = data;
+  artwork = art;
+  mattes = masks;
+  frame = 1;
+  selected = 0;
+  draft = drag = null;
+  strengthPreview = featherPreview = null;
+  overlay = 'lit';
+  picking = false;
+  history = [];
+  refresh();
+}
+
+function keyedValue(base,keys,at,interpolate) {
+  let before={frame:1, value:base};
+  for (const key of keys) {
+    if (at === key.frame) return key.value;
+    if (at < key.frame) return interpolate(before.value,key.value,(at-before.frame)/(key.frame-before.frame));
+    before=key;
+  }
+  return before.value;
+}
+
+function pointsAt(shape,at) {
+  return keyedValue(shape.points,shape.keys.map((key)=>({frame:key.frame,value:key.points})),at,
+    (a,b,t)=>a.map((point,index)=>({x:point.x+(b[index].x-point.x)*t,y:point.y+(b[index].y-point.y)*t})));
+}
+
+function strengthAt(at) {
+  return keyedValue(project.strength,project.strengthKeys,at,(a,b,t)=>a+(b-a)*t);
+}
+
+function setKey(keys,key) {
+  const index=keys.findIndex((existing)=>existing.frame===key.frame);
+  if (index>=0) keys[index]=key;
+  else keys.push(key);
+  keys.sort((a,b)=>a.frame-b.frame);
+}
+
+function motionAt(at) {
+  if (project.motion==='track') {
+    const track=project.tracking?.frames[at-1];
+    return track ? {x:track.dx,y:track.dy,angle:0} : identity();
+  }
+  if (project.motion==='sample' && project.source==='sample') {
+    const zero=sampleShot.pose(1), pose=sampleShot.pose(at), angle=pose.angle-zero.angle;
+    return {
+      x:pose.x-zero.x*Math.cos(angle)+zero.y*Math.sin(angle),
+      y:pose.y-zero.x*Math.sin(angle)-zero.y*Math.cos(angle), angle,
+    };
+  }
+  return identity();
+}
+
+function convert(point,transform,toLocal = false) {
+  const angle=toLocal ? -transform.angle : transform.angle;
+  const x=point.x-(toLocal ? transform.x : 0), y=point.y-(toLocal ? transform.y : 0);
+  return {
+    x:x*Math.cos(angle)-y*Math.sin(angle)+(toLocal ? 0 : transform.x),
+    y:x*Math.sin(angle)+y*Math.cos(angle)+(toLocal ? 0 : transform.y),
+  };
+}
+
+function drawArtwork(context,at) {
+  if (project.source==='sample') sampleShot.art(context,at);
+  else context.drawImage(artwork[at-1],0,0);
+}
+
+function drawMatte(context,at) {
+  if (project.source==='sample') sampleShot.matte(context,at);
+  else context.drawImage(mattes[at-1] ?? artwork[at-1],0,0);
+}
+
+function trace(context,points) {
+  const end=points.length;
+  context.beginPath();
+  context.moveTo(points[0].x,points[0].y);
+  for (let i=0;i<end;i++) {
+    const a=points[(i+end-1)%end], b=points[i], c=points[(i+1)%end], d=points[(i+2)%end];
+    context.bezierCurveTo(b.x+(c.x-a.x)/6,b.y+(c.y-a.y)/6,c.x-(d.x-b.x)/6,c.y-(d.y-b.y)/6,c.x,c.y);
+  }
+  context.closePath();
+}
+
+function renderTo(context,at,view='lit') {
+  const {width,height}=size();
+  const {art,matte,shape,coverage,light}=surfaces;
+  resetCanvas(context,width,height);
+  resetCanvas(art,width,height);
+  drawArtwork(art,at);
+  if (view==='flat') {context.drawImage(art.canvas,0,0);return;}
+  resetCanvas(matte,width,height);
+  drawMatte(matte,at);
+  if (view==='matte') {
+    context.fillStyle='#151a1e';
+    context.fillRect(0,0,width,height);
+    context.drawImage(art.canvas,0,0);
+    context.globalAlpha=.65;
+    context.fillRect(0,0,width,height);
+    context.globalAlpha=1;
+    resetCanvas(light,width,height);
+    light.fillStyle='#79edbc'; light.fillRect(0,0,width,height);
+    light.globalCompositeOperation='destination-in';light.drawImage(matte.canvas,0,0);
+    context.globalAlpha=.5;context.drawImage(light.canvas,0,0);context.globalAlpha=1;
+    return;
+  }
+  context.drawImage(art.canvas,0,0);
+  if (!project.shapes.length) return;
+  resetCanvas(coverage,width,height);
+  const transform=motionAt(at);
+  for (const item of project.shapes) {
+    resetCanvas(shape,width,height);
+    const path=drag && at===frame && project.shapes[selected]===item ? drag.points : pointsAt(item,at);
+    trace(shape,path.map((point)=>convert(point,transform)));
+    const feather=context===viewer && project.shapes[selected]===item ? featherPreview??item.feather : item.feather;
+    shape.filter=feather ? 'blur('+feather/2+'px)' : 'none';
+    shape.fillStyle='#fff';shape.fill();
+    coverage.globalCompositeOperation=item.mode==='subtract' ? 'destination-out' : 'source-over';
+    coverage.drawImage(shape.canvas,0,0);
+  }
+  coverage.globalCompositeOperation='destination-in';
+  coverage.drawImage(matte.canvas,0,0);
+  resetCanvas(light,width,height);
+  light.fillStyle=project.color;light.fillRect(0,0,width,height);
+  light.globalCompositeOperation='destination-in';light.drawImage(coverage.canvas,0,0);
+  context.globalCompositeOperation='source-atop';
+  context.globalAlpha=(context===viewer ? strengthPreview??strengthAt(at) : strengthAt(at))/100;
+  context.drawImage(light.canvas,0,0);
+  context.globalAlpha=1;context.globalCompositeOperation='source-over';
+}
+
+function drawViewer() {
+  renderTo(viewer,frame,overlay);
+  const transform=motionAt(frame),shape=project.shapes[selected];
+  const units=ui.viewer.width / Math.max(1,ui.viewer.getBoundingClientRect().width);
+  viewer.lineWidth=1.5*units;
+  if (handles && shape && !playback && !draft && !picking) {
+    const points=(drag?.points ?? pointsAt(shape,frame)).map((point)=>convert(point,transform));
+    trace(viewer,points);viewer.strokeStyle='#cffcae';viewer.setLineDash([5*units,4*units]);viewer.stroke();viewer.setLineDash([]);
+    for (const point of points) {
+      viewer.fillStyle='#cffcae';viewer.strokeStyle='#172522';
+      viewer.beginPath();viewer.arc(point.x,point.y,4*units,0,Math.PI*2);viewer.fill();viewer.stroke();
+    }
+  }
+  if (draft?.length) {
+    viewer.strokeStyle='#cffcae';viewer.fillStyle='#cffcae';viewer.beginPath();
+    viewer.moveTo(draft[0].x,draft[0].y);
+    for (const point of draft.slice(1)) viewer.lineTo(point.x,point.y);
+    viewer.stroke();
+    for (const point of draft) viewer.fillRect(point.x-3*units,point.y-3*units,6*units,6*units);
+  }
+  if (handles && project.motion==='track' && project.tracking) {
+    const position=project.tracking.point, result=project.tracking.frames[frame-1];
+    viewer.strokeStyle=result?.reliable ? '#7ff8f0' : '#f0ba79';
+    viewer.strokeRect(position.x+(result?.dx??0)-9,position.y+(result?.dy??0)-9,18,18);
+  }
+}
+
+function flags() {
+  return project.motion==='track' ? (project.tracking?.frames ?? []).map((entry,i)=>entry.reliable ? 0 : i+1).filter(Boolean) : [];
+}
+
+function markers() {
+  const shape=project.shapes[selected];
+  const trackFlags=flags();
+  const keyframes=new Set([...(shape?.keys??[]).map((key)=>key.frame), ...project.strengthKeys.map((key)=>key.frame)]);
+  const points=new Map(project.source==='sample'?[[1,'Hold'],[15,'Turn'],[23,'Blink'],[29,'Mouth'],[37,'Hand'],[45,'Clear']]:[]);
+  for (const key of keyframes) points.set(key,points.has(key) ? points.get(key)+' · key' : 'Key '+key);
+  for (const flagged of trackFlags) {
+    if (points.size>=16) break;
+    if (!points.has(flagged)) points.set(flagged,'Review '+flagged);
+  }
+  ui.markers.replaceChildren(...[...points].sort((a,b)=>a[0]-b[0]).map(([at,label])=>{
+    const button=document.createElement('button');
+    button.textContent=label;button.onclick=()=>seek(at);return button;
+  }));
+}
+
+function refresh({rebuild=true}={}) {
+  const shape=project.shapes[selected], count=frameCount();
+  if (rebuild) {
+    ui.shape.replaceChildren(...project.shapes.map((item,i)=>new Option(item.name,i)));
+    ui.shape.value=shape ? String(selected) : '';
+    markers();
+  }
+  const {width,height}=size(),trackResult=project.tracking?.frames[frame-1];
+  ui.shotName.textContent=project.name;
+  ui.shotInfo.textContent=width+' × '+height+' · '+count+' frames';
+  ui.frame.max=count;ui.frame.value=frame;ui.time.value='Frame '+frame+' / '+count;
+  ui.matteInfo.textContent=project.source==='sample' ? 'Sample face matte' : mattes.length ? 'Face matte sequence loaded' : 'Using artwork alpha. Add face mattes to isolate the face.';
+  ui.motion.querySelector('[value=sample]').disabled=project.source!=='sample';
+  ui.motion.querySelector('[value=track]').disabled=!project.tracking;
+  ui.motion.value=project.motion;
+  ui.color.value=project.color;
+  ui.strength.value=Math.round(strengthAt(frame));ui.strengthValue.value=ui.strength.value+'%';
+  ui.clearStrength.disabled=!project.strengthKeys.some((key)=>key.frame===frame);
+  ui.mode.value=shape?.mode??'add';ui.mode.disabled=!shape;
+  ui.feather.value=shape?.feather??0;ui.feather.disabled=!shape;ui.featherValue.value=ui.feather.value+' px';
+  ui.shapeKey.disabled=ui.removeShape.disabled=!shape;
+  ui.unkey.disabled=!shape?.keys.some((key)=>key.frame===frame);
+  ui.finish.disabled=(draft?.length??0)<3;ui.undo.disabled=!history.length;
+  ui.review.disabled=ui.previousReview.disabled=!flags().length;
+  ui.play.textContent=playback?'Pause':'Play';
+  ui.flat.setAttribute('aria-pressed',String(overlay==='flat'));ui.matteView.setAttribute('aria-pressed',String(overlay==='matte'));
+  ui.guides.setAttribute('aria-pressed',String(handles));
+  ui.draw.setAttribute('aria-pressed',String(draft!==null));ui.track.setAttribute('aria-pressed',String(picking));
+  ui.trackInfo.textContent=project.motion==='track' && trackResult
+    ? (trackResult.reliable ? 'Patch matched' : 'Review · held last reliable position')+' · mean pixel error '+trackResult.error.toFixed(1)
+    : 'Choose a stable detail to estimate translation.';
+  drawViewer();
+}
+
+function remember() {
+  history.push(copy({
+    color:project.color,strength:project.strength,strengthKeys:project.strengthKeys,
+    shapes:project.shapes,motion:project.motion,tracking:project.tracking,selected,frame,
+  }));
+  if (history.length>40) history.shift();
+}
+
+function stashShapeKey(points) {
+  const shape=project.shapes[selected];
+  setKey(shape.keys,{frame,points:copy(points)});
+}
+
+function closeShape() {
+  if (!draft || draft.length<3) return;
+  remember();
+  const transform=motionAt(frame);
+  project.shapes.push({name:'Shadow '+(project.shapes.length+1),mode:'add',feather:12,
+    points:draft.map((point)=>convert(point,transform,true)),keys:[]});
+  selected=project.shapes.length-1;draft=null;overlay='lit';refresh();
+  notify('Shadow added. Drag a point on another frame to create a pose correction.');
+}
+
+function canvasPoint(event) {
+  const bounds=ui.viewer.getBoundingClientRect();
+  return {x:(event.clientX-bounds.left)*ui.viewer.width/bounds.width,
+    y:(event.clientY-bounds.top)*ui.viewer.height/bounds.height};
+}
+
+ui.viewer.onpointerdown=(event)=>{
+  if (busy || event.button!==0) return;
+  const point=canvasPoint(event);
+  if (picking) {picking=false;void runTrack(point);return;}
+  if (draft) {
+    if (draft.length>=3 && pointDistance(point,draft[0])<10*ui.viewer.width/ui.viewer.clientWidth) closeShape();
+    else {draft.push(point);refresh({rebuild:false});}
+    return;
+  }
+  if (!handles || !project.shapes[selected]) return;
+  pause();
+  const transform=motionAt(frame);
+  const points=copy(pointsAt(project.shapes[selected],frame));
+  const radius=14*ui.viewer.width/ui.viewer.getBoundingClientRect().width;
+  const index=points.findIndex((handle)=>pointDistance(convert(handle,transform),point)<radius);
+  if (index<0) return;
+  drag={points,index,pointer:event.pointerId,changed:false};
+  ui.viewer.setPointerCapture(event.pointerId);
+};
+
+ui.viewer.onpointermove=(event)=>{
+  if (drag?.pointer!==event.pointerId) return;
+  drag.points[drag.index]=convert(canvasPoint(event),motionAt(frame),true);
+  drag.changed=true;drawViewer();
+};
+
+ui.viewer.onpointerup=(event)=>{
+  if (drag?.pointer!==event.pointerId) return;
+  if (drag.changed) {remember();stashShapeKey(drag.points);notify('Shape correction keyed on frame '+frame+'.');}
+  drag=null;refresh();
+};
+ui.viewer.onpointercancel=()=>{drag=null;refresh();};
+
+function seek(at) {
+  pause();
+  strengthPreview = featherPreview = null;
+  frame=Math.max(1,Math.min(frameCount(),at));refresh({rebuild:false});
+}
+
+function pause() {
+  if (!playback) return;
+  cancelAnimationFrame(playback.id);playback=null;ui.play.textContent='Play';
+}
+
+function play() {
+  if (busy || draft || picking) return;
+  if (playback) {pause();refresh({rebuild:false});return;}
+  const session={start:performance.now(),frame,id:0};
+  playback=session;
+  const tick=(now)=>{
+    if (playback!==session) return;
+    const next=1+(session.frame-1+Math.floor((now-session.start)*fps/1000))%frameCount();
+    if (next!==frame) {frame=next;refresh({rebuild:false});}
+    session.id=requestAnimationFrame(tick);
+  };
+  session.id=requestAnimationFrame(tick);refresh({rebuild:false});
+}
+
+function imageUrl(file) {
+  return new Promise((resolve,reject)=>{
+    const reader=new FileReader();
+    reader.onload=()=>resolve(reader.result);reader.onerror=()=>reject(new Error('Unable to read '+file.name+'.'));
+    reader.readAsDataURL(file);
+  });
+}
+
+async function decode(url) {
+  if (typeof url!=='string' || !/^data:image\/(png|jpeg|webp);base64,/i.test(url)) throw new Error('Use PNG, JPG, or WebP images.');
+  const image=new Image();image.src=url;await image.decode();return image;
+}
+
+function assertDimensions(images,width,height) {
+  if (images.some((image)=>image.width!==width || image.height!==height)) throw new Error('Every frame and matte must have the same pixel dimensions.');
+}
+
+function asMatte(image) {
+  const canvas=document.createElement('canvas');canvas.width=image.width;canvas.height=image.height;
+  const context=canvas.getContext('2d',pixelRead);
+  context.drawImage(image,0,0);
+  const pixels=context.getImageData(0,0,canvas.width,canvas.height);
+  let usesAlpha=false;
+  for (let i=3;i<pixels.data.length;i+=4) if (pixels.data[i]<255) {usesAlpha=true;break;}
+  if (usesAlpha) return image;
+  for (let i=0;i<pixels.data.length;i+=4) pixels.data[i+3]=Math.round(pixels.data[i]*.2126+pixels.data[i+1]*.7152+pixels.data[i+2]*.0722);
+  context.putImageData(pixels,0,0);return canvas;
+}
+
+const natural=new Intl.Collator(undefined,{numeric:true,sensitivity:'base'});
+async function readImageFiles(files) {
+  const urls=[],decoded=[];
+  for (const file of Array.from(files).sort((a,b)=>natural.compare(a.name,b.name))) {
+    const url=await imageUrl(file);decoded.push(await decode(url));urls.push(url);
+  }
+  return {urls,decoded};
+}
+
+async function task(message,work) {
+  if (busy) return;
+  pause();busy=true;
+  for (const panel of document.querySelectorAll('header,.workspace')) panel.inert=true;
+  notify(message);
+  try {await work();}
+  catch(error) {notify(error.message||String(error),true);}
+  finally {
+    busy=false;
+    for (const panel of document.querySelectorAll('header,.workspace')) panel.inert=false;
+    refresh();
+  }
+}
+
+async function importArt(files) {
+  if (!files.length) return;
+  await task('Loading artwork…',async()=>{
+    const {urls,decoded}=await readImageFiles(files);
+    const {width,height}=decoded[0];assertDimensions(decoded,width,height);
+    const name=Array.from(files).sort((a,b)=>natural.compare(a.name,b.name))[0].name.replace(/\.[^.]+$/,'');
+    setProject({...sampleProject(),name,source:'images',images:urls,shapes:[],motion:'none'},decoded);
+    notify('Flats loaded in filename order. Import matching mattes or draw a shadow using artwork alpha.');
+  });
+}
+
+async function importMatte(files) {
+  if (!files.length) return;
+  await task('Loading mattes…',async()=>{
+    if (project.source!=='images') throw new Error('Import your flats before importing a matte sequence.');
+    if (files.length!==frameCount()) throw new Error('Choose one matte per artwork frame in matching filename order.');
+    const {urls,decoded}=await readImageFiles(files);
+    const {width,height}=size();assertDimensions(decoded,width,height);
+    const prepared=decoded.map(asMatte);
+    project.mattes=urls;mattes=prepared;
+    notify('Mattes loaded. Transparent images use alpha. Opaque mattes use luminance.');
+  });
+}
+
+function validateProject(data) {
+  const validPoint=(p)=>p && Number.isFinite(p.x) && Number.isFinite(p.y);
+  const validPercent=(value)=>Number.isFinite(value)&&value>=0&&value<=100;
+  const validFrame=(value)=>Number.isInteger(value)&&value>=1&&value<=(data.source==='sample'?48:data.images.length);
+  if (!data || data.version!==1 || typeof data.name!=='string' || !['sample','images'].includes(data.source) ||
+      !Array.isArray(data.images) || (data.source==='images' && !data.images.length) || !Array.isArray(data.mattes) ||
+      (data.mattes.length && data.mattes.length!==data.images.length) || !/^#[a-f\d]{6}$/i.test(data.color) ||
+      !validPercent(data.strength) || !Array.isArray(data.strengthKeys) ||
+      !data.strengthKeys.every((key)=>key && validFrame(key.frame) && validPercent(key.value)) ||
+      !['none','sample','track'].includes(data.motion) || !Array.isArray(data.shapes) ||
+      !data.shapes.every((shape)=>shape && typeof shape.name==='string' && ['add','subtract'].includes(shape.mode) &&
+        validPercent(shape.feather) && Array.isArray(shape.points) && shape.points.length>=3 && shape.points.every(validPoint) &&
+        Array.isArray(shape.keys) && shape.keys.every((key)=>key && validFrame(key.frame) &&
+          Array.isArray(key.points) && key.points.length===shape.points.length && key.points.every(validPoint)))) {
+    throw new Error('This file is not a valid Shadow Study project.');
+  }
+  if (data.tracking && (!validPoint(data.tracking.point) || !Array.isArray(data.tracking.frames) ||
+      data.tracking.frames.length!==(data.source==='sample'?48:data.images.length) ||
+      !data.tracking.frames.every((entry)=>entry && Number.isFinite(entry.dx) && Number.isFinite(entry.dy) &&
+        Number.isFinite(entry.error) && typeof entry.reliable==='boolean'))) {
+    throw new Error('The project contains an invalid tracking result.');
+  }
+  if ((data.motion==='track'&&!data.tracking) || (data.motion==='sample'&&data.source!=='sample')) {
+    throw new Error('The project motion mode does not match its artwork.');
+  }
+  return data;
+}
+
+async function openProject(file) {
+  if (!file) return;
+  await task('Opening project…',async()=>{
+    const data=validateProject(JSON.parse(await file.text()));
+    const art=[],masks=[];
+    for (const url of data.images) art.push(await decode(url));
+    for (const url of data.mattes) masks.push(await decode(url));
+    if (art.length) {assertDimensions(art,art[0].width,art[0].height);assertDimensions(masks,art[0].width,art[0].height);}
+    setProject(data,art,masks.map(asMatte));notify('Project opened.');
+  });
+}
+
+function samplePixels(at,scale,width,height) {
+  const context=surfaces.pixels;
+  resetCanvas(context,width,height);context.scale(scale,scale);drawArtwork(context,at);
+  return context.getImageData(0,0,width,height).data;
+}
+
+function buildMatcher(reference,width,height,anchor) {
+  const taps=[];
+  for (let y=-7;y<=7;y+=2) for (let x=-7;x<=7;x+=2) {
+    const index=((anchor.y+y)*width+anchor.x+x)*4;
+    if (reference[index+3]<96) continue;
+    taps.push({x,y,r:reference[index],g:reference[index+1],b:reference[index+2]});
+  }
+  if (taps.length<12) throw new Error('Pick an opaque detail away from the edge of the artwork.');
+  const variation=(channel)=>Math.max(...taps.map((tap)=>tap[channel]))-Math.min(...taps.map((tap)=>tap[channel]));
+  if (Math.max(variation('r'),variation('g'),variation('b'))<18) throw new Error('Pick a detail with a clear edge or line.');
+  return (pixels,previous)=>{
+    let best={dx:previous.dx,dy:previous.dy,error:Infinity};
+    for (let dy=previous.dy-10;dy<=previous.dy+10;dy++) for (let dx=previous.dx-10;dx<=previous.dx+10;dx++) {
+      if (anchor.x+dx<8 || anchor.x+dx>=width-8 || anchor.y+dy<8 || anchor.y+dy>=height-8) continue;
+      let error=0;
+      for (const tap of taps) {
+        const index=((anchor.y+tap.y+dy)*width+anchor.x+tap.x+dx)*4;
+        error+=Math.abs(pixels[index]-tap.r)+Math.abs(pixels[index+1]-tap.g)+Math.abs(pixels[index+2]-tap.b)+(255-pixels[index+3]);
+      }
+      error=error/(3*taps.length)+.13*Math.hypot(dx-previous.dx,dy-previous.dy);
+      if (error<best.error) best={dx,dy,error};
+    }
+    return best;
+  };
+}
+
+async function runTrack(point) {
+  await task('Matching the picked detail…',async()=>{
+    const {width,height}=size(), scale=Math.min(1,560/Math.max(width,height));
+    const w=Math.round(width*scale),h=Math.round(height*scale),anchor={x:Math.round(point.x*scale),y:Math.round(point.y*scale)};
+    if (anchor.x<8 || anchor.y<8 || anchor.x>=w-8 || anchor.y>=h-8) throw new Error('Pick a detail farther from the image edge.');
+    const count=frameCount(),start=frame,match=buildMatcher(samplePixels(start,scale,w,h),w,h,anchor),tracked=Array(count);
+    tracked[start-1]={dx:0,dy:0,error:0,reliable:true};
+    for (const direction of [1,-1]) {
+      let previous={dx:0,dy:0};
+      for (let at=start+direction;at>=1&&at<=count;at+=direction) {
+        const result=match(samplePixels(at,scale,w,h),previous);
+        const reliable=result.error<=28;
+        if (reliable) previous=result;
+        tracked[at-1]={dx:previous.dx/scale,dy:previous.dy/scale,error:Number.isFinite(result.error)?result.error:255,reliable};
+        if (at%8===0) await new Promise((resolve)=>setTimeout(resolve,0));
+      }
+    }
+    remember();project.tracking={point,start,frames:tracked};project.motion='track';
+    notify('Track ready. Drag a shape point on any frame to key a correction.');
+  });
+}
+
+function jumpFlag(direction) {
+  const available=flags();
+  const ordered=direction===1?available:[...available].reverse();
+  const target=ordered.find((at)=>direction===1?at>frame:at<frame)??ordered[0];
+  if (target) seek(target);
+}
+
+function download(blob,name) {
+  const url=URL.createObjectURL(blob),link=document.createElement('a');
+  link.href=url;link.download=name;link.click();setTimeout(()=>URL.revokeObjectURL(url),10000);
+}
+
+const filename=()=>project.name.trim().replace(/[^a-z0-9_-]+/gi,'-').replace(/^-+|-+$/g,'')||'shadow-study';
+function exportPng(at) {
+  const context=surfaces.output;renderTo(context,at);
+  return new Promise((resolve,reject)=>context.canvas.toBlob((blob)=>blob?resolve(blob):reject(new Error('PNG export failed.')),'image/png'));
+}
+
+const crcTable=Uint32Array.from({length:256},(_,value)=>{
+  for (let bit=0;bit<8;bit++) value=value&1?0xedb88320^(value>>>1):value>>>1;
+  return value>>>0;
+});
+function crc32(bytes) {
+  let crc=0xffffffff;
+  for (const byte of bytes) crc=crcTable[(crc^byte)&255]^(crc>>>8);
+  return (crc^0xffffffff)>>>0;
+}
+
+async function zip(files) {
+  const blocks=[],directory=[],encoder=new TextEncoder();
+  let offset=0,dirSize=0;
+  if (files.length>65535) throw new Error('The sequence exceeds the ZIP frame count limit.');
+  for (const {name,data} of files) {
+    const bytes=encoder.encode(name),length=data.size,crc=crc32(new Uint8Array(await data.arrayBuffer()));
+    const local=new Uint8Array(30+bytes.length),head=new DataView(local.buffer);
+    head.setUint32(0,0x04034b50,true);head.setUint16(4,20,true);head.setUint16(12,33,true);head.setUint32(14,crc,true);
+    head.setUint32(18,length,true);head.setUint32(22,length,true);head.setUint16(26,bytes.length,true);local.set(bytes,30);
+    const central=new Uint8Array(46+bytes.length),entry=new DataView(central.buffer);
+    entry.setUint32(0,0x02014b50,true);entry.setUint16(4,20,true);entry.setUint16(6,20,true);entry.setUint16(14,33,true);
+    entry.setUint32(16,crc,true);entry.setUint32(20,length,true);entry.setUint32(24,length,true);entry.setUint16(28,bytes.length,true);
+    entry.setUint32(42,offset,true);central.set(bytes,46);
+    blocks.push(local,data);directory.push(central);dirSize+=central.length;offset+=local.length+length;
+    if (offset+dirSize>0xffffffff) throw new Error('The sequence exceeds the 4 GB ZIP limit.');
+  }
+  const end=new Uint8Array(22),tail=new DataView(end.buffer);
+  tail.setUint32(0,0x06054b50,true);tail.setUint16(8,files.length,true);tail.setUint16(10,files.length,true);
+  tail.setUint32(12,dirSize,true);tail.setUint32(16,offset,true);
+  return new Blob([...blocks,...directory,end],{type:'application/zip'});
+}
+
+const frameName=(at)=>'frame-'+String(at).padStart(4,'0')+'.png';
+ui.exportFrame.onclick=()=>void task('Rendering frame…',async()=>{
+  download(await exportPng(frame),filename()+'-'+frameName(frame));notify('PNG exported.');
+});
+ui.exportSequence.onclick=()=>void task('Rendering sequence…',async()=>{
+  const files=[],count=frameCount();
+  if (count>=65535) throw new Error('The sequence exceeds the ZIP frame count limit.');
+  for (let at=1;at<=count;at++) {
+    files.push({name:frameName(at),data:await exportPng(at)});
+    if (at%8===0) notify('Rendering '+at+' of '+count+' frames…');
+  }
+  files.push({name:'sequence.json',data:new Blob([JSON.stringify({fps,frames:count,width:size().width,height:size().height},null,2)])});
+  download(await zip(files),filename()+'-24fps.zip');notify('24 fps PNG sequence exported.');
+});
+
+ui.play.onclick=play;ui.previous.onclick=()=>seek(frame-1);ui.next.onclick=()=>seek(frame+1);
+ui.frame.oninput=()=>seek(Number(ui.frame.value));
+ui.flat.onclick=()=>{overlay=overlay==='flat'?'lit':'flat';refresh({rebuild:false});};
+ui.matteView.onclick=()=>{overlay=overlay==='matte'?'lit':'matte';refresh({rebuild:false});};
+ui.guides.onclick=()=>{handles=!handles;refresh({rebuild:false});};
+ui.shape.onchange=()=>{selected=Number(ui.shape.value);refresh();};
+ui.draw.onclick=()=>{pause();picking=false;draft=draft?null:[];refresh();if(draft) notify('Click at least three points. Click the first point or press Enter to close.');};
+ui.finish.onclick=closeShape;
+ui.removeShape.onclick=()=>{
+  if (!project.shapes[selected]) return;
+  remember();project.shapes.splice(selected,1);selected=Math.max(0,Math.min(selected,project.shapes.length-1));refresh();
+};
+ui.color.onchange=()=>{remember();project.color=ui.color.value;refresh({rebuild:false});};
+ui.feather.oninput=()=>{pause();featherPreview=Number(ui.feather.value);ui.featherValue.value=ui.feather.value+' px';drawViewer();};
+ui.feather.onchange=()=>{
+  featherPreview=null;
+  if (project.shapes[selected]) {remember();project.shapes[selected].feather=Number(ui.feather.value);refresh({rebuild:false});}
+};
+ui.mode.onchange=()=>{if (project.shapes[selected]) {remember();project.shapes[selected].mode=ui.mode.value;refresh({rebuild:false});}};
+ui.strength.oninput=()=>{pause();strengthPreview=Number(ui.strength.value);ui.strengthValue.value=ui.strength.value+'%';drawViewer();};
+ui.strength.onchange=()=>{
+  strengthPreview=null;
+  remember();
+  const value=Number(ui.strength.value);
+  if (frame===1 && !project.strengthKeys.some((key)=>key.frame===1)) project.strength=value;
+  else setKey(project.strengthKeys,{frame,value});
+  refresh();
+};
+ui.strengthKey.onclick=()=>{remember();setKey(project.strengthKeys,{frame,value:Number(ui.strength.value)});refresh();};
+ui.clearStrength.onclick=()=>{remember();project.strengthKeys=project.strengthKeys.filter((key)=>key.frame!==frame);refresh();};
+ui.shapeKey.onclick=()=>{const shape=project.shapes[selected];if(shape){remember();stashShapeKey(pointsAt(shape,frame));refresh();}};
+ui.unkey.onclick=()=>{const shape=project.shapes[selected];if(shape){remember();shape.keys=shape.keys.filter((key)=>key.frame!==frame);refresh();}};
+ui.undo.onclick=()=>{
+  const prior=history.pop();
+  if (!prior) return;
+  pause();
+  const {selected:previousShape,frame:previousFrame,...properties}=prior;
+  Object.assign(project,properties);
+  selected=previousShape;
+  frame=previousFrame;
+  refresh();
+};
+ui.motion.onchange=()=>{remember();project.motion=ui.motion.value;refresh();};
+ui.track.onclick=()=>{pause();draft=null;picking=!picking;refresh();if(picking)notify('Click a high-contrast point, such as an eyebrow corner, on the current frame.');};
+ui.review.onclick=()=>jumpFlag(1);ui.previousReview.onclick=()=>jumpFlag(-1);
+ui.sample.onclick=()=>{
+  if ((history.length || project.source==='images') && !confirm('Replace the current shot with the sample? Save your project first to keep it.')) return;
+  setProject(sampleProject());notify('Sample shot loaded.');
+};
+ui.importArt.onclick=()=>ui.artFiles.click();ui.importMatte.onclick=()=>ui.matteFiles.click();ui.open.onclick=()=>ui.projectFile.click();
+ui.artFiles.onchange=()=>{const files=Array.from(ui.artFiles.files);ui.artFiles.value='';void importArt(files);};
+ui.matteFiles.onchange=()=>{const files=Array.from(ui.matteFiles.files);ui.matteFiles.value='';void importMatte(files);};
+ui.projectFile.onchange=()=>{const file=ui.projectFile.files[0];ui.projectFile.value='';void openProject(file);};
+ui.save.onclick=()=>{download(new Blob([JSON.stringify(project)],{type:'application/json'}),filename()+'.shadow-study.json');notify('Project saved with its artwork and mattes.');};
+window.addEventListener('keydown',(event)=>{
+  if (busy || (event.target instanceof HTMLElement && event.target.closest('button,input,select'))) return;
+  if (event.key==='Enter'&&draft) {event.preventDefault();closeShape();}
+  if (event.key==='Escape'&&(draft||picking)) {draft=null;picking=false;refresh();}
+  if (event.code==='Space') {event.preventDefault();play();}
+  if (event.key==='ArrowLeft') {event.preventDefault();seek(frame-1);}
+  if (event.key==='ArrowRight') {event.preventDefault();seek(frame+1);}
+});
+setProject(sampleProject());
+notify('Scrub to Turn, then drag a shadow point to key a correction. Import flats to try your own shot.');
+</script>
+</body>
+</html>

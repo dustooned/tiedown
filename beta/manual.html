@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>TieDown manual</title>
+  </head>
+  <body>
+    <header class="manual-top">
+      <div class="brand"><b>TieDown</b>&nbsp;<span class="beta">beta</span>&nbsp;manual</div>
+      <a class="btn primary" href="./index.html">Open TieDown</a>
+    </header>
+    <div class="manual">
+      <nav aria-label="Contents">
+        <a href="#start">Start here</a>
+        <a href="#open">1 Open</a>
+        <a href="#fill">2 Fill</a>
+        <a class="sub" href="#swatches">Swatches and parts</a>
+        <a class="sub" href="#repeat">Repeating fills</a>
+        <a href="#check">3 Check</a>
+        <a href="#light">4 Light</a>
+        <a class="sub" href="#shapes">Shapes and parts</a>
+        <a class="sub" href="#keys">Keys</a>
+        <a href="#send">5 Send</a>
+        <a href="#styles">Screen styles</a>
+        <a href="#keyboard">Keyboard</a>
+        <a href="#files">Files and formats</a>
+        <a href="#trouble">When something goes wrong</a>
+      </nav>
+      <article>
+        <h1 id="start">Colour and light for finished animation</h1>
+        <p class="lead">TieDown takes line art you already animated and helps you colour it, check it, light it and send it on. It works in layers under and over your drawing. It never redraws, cleans, moves or traces a single line.</p>
+        <span data-art="welcome"></span>
+        <p>Work always goes through the same five steps, shown as numbered tabs along the top of the screen. You can go back to any step at any time.</p>
+        <div class="steps5">
+          <a href="#open"><span data-art="openStep"></span>1 Open</a>
+          <a href="#fill"><span data-art="fillStep"></span>2 Fill</a>
+          <a href="#check"><span data-art="checkStep"></span>3 Check</a>
+          <a href="#light"><span data-art="lightStep"></span>4 Light</a>
+          <a href="#send"><span data-art="sendStep"></span>5 Send</a>
+        </div>
+        <div class="tip"><b>New here?</b> Press <em>Try the sample</em> on the home screen. It opens a short head turn so you can try every step before using your own shot. The <span data-icon="tour"></span> compass button replays the tour.</div>
+
+        <h2 id="open"><span data-icon="open"></span> 1 Open</h2>
+        <span data-art="openStep"></span>
+        <p>Press <em>Open a shot</em>, or drop files anywhere on the window. TieDown opens:</p>
+        <table>
+          <tr><th>What</th><th>What happens</th></tr>
+          <tr><td><b>.2dope</b> from 2Dope</td><td>You pick the drawings layer with the character line art. Its timing comes across exactly, and any colour already painted in 2Dope becomes swatches.</td></tr>
+          <tr><td><b>Numbered pictures</b> (PNG, JPG, WebP)</td><td>Select them all. They are sorted by the number in the name (<code>walk_2</code> before <code>walk_10</code>). Missing numbers are reported before anything opens.</td></tr>
+          <tr><td><b>A ZIP</b> of pictures</td><td>Opened in place. Hidden system files are skipped. If the ZIP has a <code>lines</code> folder, that folder is used.</td></tr>
+          <tr><td><b>.tiedown</b> project</td><td>Everything comes back: swatches, fills, shapes, keys, flags and approvals.</td></tr>
+        </table>
+        <p><b>Holds.</b> When the same picture repeats, TieDown joins the repeats into one drawing held for several frames, so you colour it once. The timeline shows each drawing as wide as it is held. In Open you can make the current drawing <em>Shorter</em> or <em>Longer</em>.</p>
+        <p><b>White backgrounds.</b> Fill finds lines by how see-through the picture is. A picture with a solid white background has its white lifted off automatically, keeping the true line colour at soft edges. You will see a note when this happens.</p>
+        <div class="tip warn"><b>Vector lines from 2Dope.</b> This beta shows the painted (pixel) line of each 2Dope drawing. If your drawings use vector strokes, TieDown tells you; flatten them in 2Dope first.</div>
+
+        <h2 id="fill"><span data-icon="fill"></span> 2 Fill</h2>
+        <span data-art="fillStep"></span>
+        <p>Pick a swatch, then click inside a closed shape. The colour spreads up to the line and a little underneath it, so no pale edge is left between the line and the colour. Drag across several shapes to fill them all in one stroke.</p>
+        <table>
+          <tr><th>Tool</th><th>Key</th><th>Use it for</th></tr>
+          <tr><td><span data-icon="fill"></span> Fill</td><td><kbd>F</kbd></td><td>Most of the work. Click or drag.</td></tr>
+          <tr><td><span data-icon="lasso"></span> Lasso</td><td><kbd>L</kbd></td><td>Areas with no closed line, such as a cheek blush. Hold <kbd>Alt</kbd> to clear instead.</td></tr>
+          <tr><td><span data-icon="brush"></span> Brush</td><td><kbd>B</kbd></td><td>Touch-ups. Hard edge, no pressure fade, so flats stay solid.</td></tr>
+          <tr><td><span data-icon="eraser"></span> Eraser</td><td><kbd>E</kbd></td><td>Removes colour only. Your line is never erased.</td></tr>
+          <tr><td><span data-icon="picker"></span> Pick</td><td><kbd>I</kbd></td><td>Take the swatch under the cursor.</td></tr>
+        </table>
+        <p><b>Leaks.</b> If colour runs out through a small break in the line, open <em>More fill settings</em> and raise <em>Close gaps up to</em>. The gap is closed for the fill only; your line stays as it is.</p>
+
+        <h3 id="swatches">Swatches and parts</h3>
+        <p>Colour is stored as swatches, not pixels. Change a swatch's colour and every drawing that uses it changes at once. Rename swatches after the parts they paint (Skin, Hair, Coat): those names are what lights use later to stay inside a part. Press <kbd>1</kbd> to <kbd>9</kbd> to choose a swatch. <em>From concept art</em> reads a picture and adds its strongest colours as swatches. The <span data-icon="gradient"></span> button gives a swatch a straight or round gradient across each part.</p>
+
+        <h3 id="repeat">Repeating fills</h3>
+        <p>Fill one drawing completely, then press <em>Repeat fills on later drawings</em>. TieDown clicks the same spots on every later drawing. Where a part is missing, or grows or shrinks by more than about a third, the drawing is flagged for Check. Drawings you approved are never changed.</p>
+
+        <h2 id="check"><span data-icon="check"></span> 3 Check</h2>
+        <span data-art="checkStep"></span>
+        <p>Play the shot with <kbd>Space</kbd> and watch for flicker. Then work through the flags: each says what changed (for example <em>Hair grew by 60%</em>). Fix the drawing with the fill tools, then press <em>Looks right</em> to approve it and jump to the next flag.</p>
+        <ul>
+          <li><b>Grey</b> (<kbd>G</kbd>) hides colour so you only judge light and dark, the way painters check values.</li>
+          <li><b>Part view</b> shows the lines in blue and one part in white on black, so a missed corner stands out.</li>
+          <li><b>Onion skin</b> (<kbd>O</kbd>) shows the drawing before in red.</li>
+        </ul>
+        <p>Timeline colours: a strip under each drawing shows its state: <b style="color:#f2a541">amber</b> painted, <b style="color:#e0a43a">gold with a flag</b> needs a look, <b style="color:#3fbf8f">green</b> approved, none for not coloured yet.</p>
+
+        <h2 id="light"><span data-icon="light"></span> 4 Light</h2>
+        <span data-art="lightStep"></span>
+        <p>Light goes on in the same order every time, from the biggest idea to the smallest:</p>
+        <table>
+          <tr><th>Light</th><th>What it is</th><th>How it mixes</th></tr>
+          <tr><td><b>Lit side</b></td><td>A warm wash over every coloured part.</td><td>Soft light</td></tr>
+          <tr><td><b>Shadow</b></td><td>The side turned away from the light.</td><td>Multiply</td></tr>
+          <tr><td><b>Ambient</b></td><td>Sky colour in the shadows.</td><td>Screen</td></tr>
+          <tr><td><b>Rim</b></td><td>A bright edge from behind.</td><td>Screen</td></tr>
+          <tr><td><b>Bounce</b></td><td>Warm light reflected from the ground.</td><td>Screen</td></tr>
+          <tr><td>More: Occlusion, Highlight</td><td>Contact darks and small shines.</td><td>Multiply, Screen</td></tr>
+        </table>
+
+        <h3 id="shapes">Shapes and parts</h3>
+        <p>Choose a light, choose the part it stays inside (<em>Stays inside</em>), then draw: <kbd>C</kbd> circle, <kbd>R</kbd> square, <kbd>P</kbd> points (click around, <kbd>Enter</kbd> to close). The shape is clipped to that part, so a shadow on the face never spills onto the collar, even across the line. Choose <em>Cut away</em> before drawing to make a shape that removes light instead.</p>
+        <p>Each shape has its own <b>edge softness</b> (0 is a hard cel edge) and <b>strength</b>. The light itself has an overall strength and colour.</p>
+
+        <h3 id="keys">Keys</h3>
+        <p>Keys sit on drawings, never between them, so light only moves when the drawing changes, the way the drawing itself moves. With Move (<kbd>V</kbd>), drag a shape on any drawing: that adds a key there. Between keys the shape slides smoothly from one place to the next. Press <kbd>K</kbd> to add or remove a key on the current drawing. In the timeline, drag a <span data-icon="key"></span> key to another drawing.</p>
+        <div class="tip"><b>Compare.</b> <em>Before</em> (<kbd>U</kbd>) hides all light so you can flip between flat and lit.</div>
+
+        <h2 id="send"><span data-icon="send"></span> 5 Send</h2>
+        <span data-art="sendStep"></span>
+        <p>Choose which layers to export and the frame range, then press <em>PNG layers (ZIP)</em>. Inside you get a folder per layer (line, colour, each light) with matching frame numbers, an optional combined folder, and a <code>README.txt</code> listing the stacking order, blend modes and opacities for your editor or compositor.</p>
+        <p>Press <em>Save project</em> (<kbd>Ctrl</kbd>+<kbd>S</kbd>) to keep a <code>.tiedown</code> file. Keep it next to your original <code>.2dope</code> or pictures: the original holds the drawing, the project holds colour and light. TieDown also autosaves every minute to this browser.</p>
+        <div class="tip warn"><b>Coming next.</b> MP4 export, video import, and sending colour and light back into your .2dope as a precomp are planned for the next betas.</div>
+
+        <h2 id="styles"><span data-icon="styles"></span> Screen styles</h2>
+        <span data-art="styles"></span>
+        <p>The style menu in the top bar changes how much is on screen, like 2Dope. It never removes a feature.</p>
+        <table>
+          <tr><td><b>Minimal</b></td><td>Canvas first. Icons only; the panel hides behind a button.</td></tr>
+          <tr><td><b>Simple</b></td><td>The default. Labelled tools, one side panel, a "how" card for each step.</td></tr>
+          <tr><td><b>Studio</b></td><td>Compact tools and a swatch strip in the top bar.</td></tr>
+          <tr><td><b>Classic</b></td><td>A wider panel and a key row for every shape of the chosen light.</td></tr>
+        </table>
+
+        <h2 id="keyboard">Keyboard</h2>
+        <table>
+          <tr><th>Key</th><th>Does</th></tr>
+          <tr><td><kbd>Space</kbd></td><td>Play and pause</td></tr>
+          <tr><td><kbd>,</kbd> <kbd>.</kbd></td><td>Previous and next drawing</td></tr>
+          <tr><td><kbd>←</kbd> <kbd>→</kbd></td><td>Previous and next frame</td></tr>
+          <tr><td><kbd>1</kbd>–<kbd>9</kbd></td><td>Choose a swatch (Fill and Check)</td></tr>
+          <tr><td><kbd>F</kbd> <kbd>L</kbd> <kbd>B</kbd> <kbd>E</kbd> <kbd>I</kbd></td><td>Fill, Lasso, Brush, Eraser, Pick</td></tr>
+          <tr><td><kbd>V</kbd> <kbd>P</kbd> <kbd>C</kbd> <kbd>R</kbd></td><td>Move, Points, Circle, Square (Light)</td></tr>
+          <tr><td><kbd>K</kbd></td><td>Add or remove a key</td></tr>
+          <tr><td><kbd>G</kbd> <kbd>O</kbd> <kbd>U</kbd></td><td>Grey, Onion skin, Before</td></tr>
+          <tr><td><kbd>H</kbd></td><td>Hand: drag to move the view. Middle or right drag also works; the wheel zooms.</td></tr>
+          <tr><td><kbd>0</kbd></td><td>Fit the drawing to the window</td></tr>
+          <tr><td><kbd>Ctrl</kbd>+<kbd>Z</kbd> / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd></td><td>Undo / redo</td></tr>
+          <tr><td><kbd>?</kbd></td><td>The tour</td></tr>
+        </table>
+
+        <h2 id="files">Files and formats</h2>
+        <p>Everything happens on your computer. Nothing is uploaded. TieDown opens PNG, JPG and WebP sequences, ZIPs of them, <code>.2dope</code> and <code>.tiedown</code>. Video, GIF, PSD, OpenRaster, SVG and PDF are planned. HEIC, TIFF and EPS are not: save those as PNG first.</p>
+        <p>All pictures in a shot must be the same size. On lighter computers and iPads (shown as <em>Lite</em> in Open) very large pictures are scaled down to keep things smooth.</p>
+
+        <h2 id="trouble">When something goes wrong</h2>
+        <table>
+          <tr><td><b>Colour fills the whole frame</b></td><td>The line has a gap, or the picture has no see-through background. Raise <em>Close gaps</em>, or export your lines without a background.</td></tr>
+          <tr><td><b>A thin pale edge remains</b></td><td>Raise <em>Go under the line by</em> in More fill settings, or touch up with the Brush.</td></tr>
+          <tr><td><b>Nothing happens when I click</b></td><td>You clicked on the line itself. Click inside the shape.</td></tr>
+          <tr><td><b>Shadow does not show</b></td><td>Check the light is ticked on, the shape's part matches a painted swatch, and <em>Before</em> is off.</td></tr>
+          <tr><td><b>I lost my work</b></td><td>Go Home: if there is an autosave, a <em>Carry on</em> card appears first.</td></tr>
+        </table>
+      </article>
+    </div>
+    <script type="module" src="/src/manual.ts"></script>
+  </body>
+</html>
