@@ -1,6 +1,6 @@
 # TieDown build plan
 
-Draft 14, 2026-12-12. Background research: [TieDown-Project-Notes.md](TieDown-Project-Notes.md) and [Klaus-Tools-Video-Notes.md](Klaus-Tools-Video-Notes.md). Where they differ, this plan wins.
+Draft 15, 2026-12-12. Background research: [TieDown-Project-Notes.md](TieDown-Project-Notes.md) and [Klaus-Tools-Video-Notes.md](Klaus-Tools-Video-Notes.md). Where they differ, this plan wins. This file is meant to be read on its own: it does not assume any earlier chat.
 
 ## What it is
 
@@ -126,6 +126,7 @@ One **Open** button and one drop area take everything. The number is the build s
 - **Quick add:** click the eyedropper on the reference or the artwork to add a swatch. Hold one key to use it without switching tools.
 - **Labels:** name swatches and parts, such as "Skin" or "Face". Renaming never breaks fills.
 - **Gradients:** make a swatch a two-color blend, linear or round. Drag on the canvas to set direction and length. Add more color stops under More.
+- **Shadow tone (optional, under More):** a swatch can carry a second color, its own shadow tone, picked by hand or filled in all at once by an **Auto shadow tones** button that darkens and desaturates every swatch. Edit any tone afterward. A swatch with no shadow tone set just has none; nothing is required here for Simple shading to work. See **Shadow color** under Lighting.
 - **Fast use:** number keys pick swatches, taps work on iPad, and changing a swatch updates every fill linked to it.
 - A gradient stays attached to its part across frames, with a one-frame fix when needed.
 - The palette saves with the project and can be loaded into another shot.
@@ -142,6 +143,7 @@ Based on the two Klaus (SPA Studios) Jesper lighting time-lapses and the demo of
 | Control | What it does |
 |---|---|
 | Light list | Lit side, Shadow, Ambient, Rim and Bounce, each with color, on/off and strength. Occlusion and highlight under More. LAS uses the same fixed list per character (it calls the lit side "Sunny-Side") with a few more types, so the list stays fixed and named rather than free layers |
+| Shadow color | Two modes, picked per project. **Single color** (default): the Shadow light has one color and strength, same as the Klaus LAS build, and it tints every part the shape covers. **By swatch** (under More): each swatch's own shadow tone is used instead, so a red coat and tan skin shadow in their own hue, as in the newer LAS build's palette. A swatch with no shadow tone set falls back to the light's single color, so switching modes never breaks a shot or loses data |
 | Shadow fill | One slider per character that lifts every shadow toward the base color. LAS has this as "Shadow-Fill". Under More |
 | Shapes | Start from a circle, a square or clicked points. Each light holds a stack of shapes. Each shape has its own strength and opacity, and adds or removes |
 | Corners | Each shape is smooth or sharp-cornered, switched per shape (LAS: "tangent") |
@@ -153,6 +155,8 @@ Based on the two Klaus (SPA Studios) Jesper lighting time-lapses and the demo of
 | Suggest a shape | The light orb or rim proposes a starting shape the student can edit |
 | Track | A shape follows its part's matte, switched per shape (LAS has a per-shape tracking mode and a "magnet" switch; what they do exactly is not shown). Lost tracking goes to the review queue |
 | Scene colors | Save a set of light colors and reuse it on other shots |
+
+**Simple by default, complex by choice.** A student starts in Single color: pick one shadow color and strength and the shot is shadowed. A student who wants shading closer to painted cel work switches the project to By swatch under More, then sets or auto-generates a shadow tone for each color they use. The two modes share the same shapes, keys and tracking; only where the color comes from changes, so switching back and forth costs nothing.
 
 **Light moves when the drawing moves.** On a held drawing the light holds too. The first time-lapse's before-and-after clips behave this way, and it lets the light layers share timing with line and color.
 
@@ -177,7 +181,7 @@ Each chosen layer stays a plain layer, unchanged and hidden. Its own **TieDown**
 
 **Keep both files.** The `.2dope` holds the finished layers. The TieDown project holds the editable shapes. Without it, light comes back as pictures only.
 
-This comes from reading 2Dope's code and still needs a round-trip test.
+The beta can export a new `.2dope` copy with Line, Color and Shadow in a precomp. The original layer is kept and hidden in the copy. Chrome downloads from seven local student shots passed 2Dope's project reader, and one copy opened through its normal import screen. A targeted test passed for an existing clipped layer above the original and for keyed position. Other light passes still travel as PNG layers. Updating an existing TieDown precomp and rematching revised sources are future work.
 
 ## Separate layers
 
@@ -196,7 +200,7 @@ Line, color and each light type (lit side, shadow, ambient, rim, bounce, occlusi
 
 ## Getting it right the first time
 
-Found by reading 2Dope's code. None of it has been run yet.
+These cases were identified by reading 2Dope's code. The round-trip results above establish which cases have been tested so far.
 
 **Reuse**
 
@@ -217,7 +221,7 @@ Found by reading 2Dope's code. None of it has been run yet.
 
 **To try first:** can the precomp's Line layer point at the student's own drawings? Their line would never be copied, and later line edits would show up by themselves.
 
-**First proof, before any interface:** open a real `.2dope` file, add a precomp with one color layer and one clipped shadow, save it, and open it in 2Dope. Check timing, movement, clipping, color off, and that nothing is lost. Then change one drawing in 2Dope and reopen it.
+**First proof completed:** the beta returns a precomp with Color and a clipped Shadow. Tests checked timing, movement, clipping, preserved source assets, and hiding Color while leaving Shadow visible. Changing a source drawing and rematching it in TieDown still needs a workflow and test.
 
 **Needed to start:** two or three real student `.2dope` files and one short video of digital line art.
 
@@ -230,17 +234,19 @@ Found by reading 2Dope's code. None of it has been run yet.
 | **1. Open and save** | `.2dope`, image sequence and ZIP import, layer picking, timeline (drawings, holds, play, start and end), autosave, project file, device detection, Simple screen style | A 10-second shot goes into TieDown and back to 2Dope intact, on an iPad and a lab PC |
 | **2. Fill** | Click and drag fill, gap closing, part view, undo, concept-art reference, eyedropper, labeled swatches, gradients | A drawing is filled from a concept-art palette, with one gradient, without changing its line |
 | **3. Check** | Carry fills across frames, flag doubtful ones on the timeline, accept, fix or skip, rematch after drawings change | A hand crossing a face gets flagged, and approved frames stay put |
-| **4. Shadow** | Lit side and shadow, own parts, shapes with edges and keys, snap to line, export switches, PNG layers, web link | A hand-drawn shadow follows a head turn with a few keys, and the shot ends up in a finished film |
+| **4. Shadow** | Lit side and shadow in Single color mode, own parts, shapes with edges and keys, snap to line, export switches, PNG layers, web link | A hand-drawn shadow follows a head turn with a few keys, and the shot ends up in a finished film |
 | **5. Pictures and video** | Video import, white background removal, set holds, MP4 export | A short video of digital line art is filled, shadowed and saved as a clip the film editor opens |
 
 **After the core, in this order**
 
 | # | Build | Done when |
 |---|---|---|
-| **6. More light** | Ambient, rim, bounce, occlusion, highlight, tracking, shape suggestions, scene colors, point-by-point outer edge, shadow fill | Ambient and rim sit on a shadowed shot, and a tracked shape stays on its part |
+| **6. More light** | Ambient, rim, bounce, occlusion, highlight, tracking, shape suggestions, scene colors, point-by-point outer edge, shadow fill, By-swatch shadow color and Auto shadow tones | Ambient and rim sit on a shadowed shot, a tracked shape stays on its part, and switching a shot to By swatch shadows it per color without redrawing a shape |
 | **7. Extras** | Other screen styles and Customize, GIF, PSD, OpenRaster, SVG and PDF import, GIF export, before and after, offline copy | Each screen style opens the same shot |
 
 If time runs short, drop step 7, then step 6. If the core itself looks at risk, decide what gives at the step 2 check. Run one of your own shots through the core and watch a few students use it before release.
+
+**Next lighting test:** draw a small custom shadow, then drag its existing corners into a second pose. Keep corner count and order fixed across keys. On a head turn, check that the outline interpolates between drawings, stays still through holds, survives save and reopen, and returns in the Shadow pass. Test snap to line after manual corner editing works.
 
 ## Testing the fill and flags
 
