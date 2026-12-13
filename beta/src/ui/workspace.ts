@@ -3,7 +3,7 @@
  * timeline. Screen styles (Minimal, Simple, Studio, Classic) change only what is shown, never what
  * TieDown can do.
  */
-import { placedPoints } from '../core/project';
+import { placedPoints, type LightId } from '../core/project';
 import { composeFrame, lineOf, makeCanvas, partView } from '../render/render';
 import { MODE_TOOLS, type App, type Mode, type Tool } from './app';
 import { h, toast } from './dom';
@@ -33,6 +33,7 @@ const TOOL_INFO: Record<Tool, { label: string; icon: IconName; key: string }> = 
 };
 
 const BACKGROUNDS: Record<string, string | null> = { paper: '#f7f2e8', white: '#ffffff', grey: '#8d8a85', dark: '#2b2a2e', none: null };
+const POINT_LIMITS = [4, 6, 8, 12] as const;
 
 export interface WorkspaceHost extends PanelHost { home(): void; tour(): void; manual(): void }
 
@@ -51,6 +52,16 @@ export class Workspace {
   private fitted = false;
   private drag: { kind: string; pts: [number, number][]; x0: number; y0: number; sx: number; sy: number; key?: { dx: number; dy: number; scale: number }; keys?: { at: number; dx: number; dy: number; scale: number }[] } | null = null;
   private pen: [number, number][] = [];
+  private penLight: LightId | null = null;
+  private readonly pointLimit = h('select', { 'aria-label': 'Point limit', onchange: () => this.updatePoints() },
+    ...POINT_LIMITS.map((n) => h('option', { value: n, selected: n === 8 }, String(n))));
+  private readonly pointCount = h('p', { class: 'muted small', role: 'status' });
+  private readonly finishPoints = h('button', { type: 'button', class: 'btn primary', onclick: () => this.finishPen() }, 'Finish');
+  private readonly removePoint = h('button', { type: 'button', class: 'btn', onclick: () => this.undoPoint() }, 'Remove last point');
+  private readonly pointControls = h('section', { class: 'pnl-sec point-controls', 'aria-label': 'Custom shape' },
+    h('h3', {}, 'Custom shape'),
+    h('label', { class: 'field' }, h('span', {}, 'Point limit'), this.pointLimit),
+    this.pointCount, h('div', { class: 'row' }, this.finishPoints, this.removePoint));
   private hover: [number, number] | null = null;
   private space = false;
   private panelOpen = true;
@@ -62,19 +73,23 @@ export class Workspace {
     this.stage.append(this.canvas);
     this.el = h('div', { class: 'ws' }, this.top, h('div', { class: 'ws-main' }, this.rail, this.stage, this.panel), this.timeline.el);
     app.on((what) => {
+      if (what === 'frame' || (this.penLight !== null && (app.mode !== 'light' || app.tool !== 'pen' || app.lightId !== this.penLight))) {
+        this.clearPoints();
+      }
       if (what === 'all') { this.needFrame = true; this.renderAll(); }
-      else if (what === 'frame') { this.needFrame = true; this.pen = []; this.timeline.render(); this.panelRender(); }
+      else if (what === 'frame') { this.needFrame = true; this.timeline.render(); this.panelRender(); }
       else if (what === 'canvas') this.needFrame = true;
       else if (what === 'panel') { this.panelRender(); this.railRender(); }
       else if (what === 'timeline') this.timeline.render();
       this.schedule();
     });
     this.bindCanvas();
+    this.updatePoints();
     new ResizeObserver(() => { if (!this.fitted) this.fit(); this.schedule(); }).observe(this.stage);
   }
 
   /** Called when a new shot is loaded. */
-  reset(): void { this.fitted = false; this.pen = []; this.renderAll(); requestAnimationFrame(() => this.fit()); }
+  reset(): void { this.fitted = false; this.clearPoints(); this.renderAll(); requestAnimationFrame(() => this.fit()); }
 
   renderAll(): void {
     const style = this.host.prefs.style;
@@ -130,7 +145,7 @@ export class Workspace {
     this.rail.replaceChildren(...[
       ...tools.map((t) => h('button', {
         type: 'button', class: `tool${app.tool === t ? ' on' : ''}`, 'aria-pressed': String(app.tool === t), title: `${TOOL_INFO[t].label} (${TOOL_INFO[t].key})`,
-        onclick: () => { app.setTool(t); this.pen = []; },
+        onclick: () => app.setTool(t),
       }, icon(TOOL_INFO[t].icon), h('span', { class: 'tool-l' }, TOOL_INFO[t].label))),
       tools.length ? h('hr') : null,
       view('onion', 'Onion', app.view.onion, () => { app.view.onion = !app.view.onion; app.emit('canvas'); this.railRender(); }),
@@ -143,7 +158,9 @@ export class Workspace {
   private panelRender(): void {
     const scroll = this.panel.scrollTop;
     const open = [...this.panel.querySelectorAll('details')].map((d) => d.open);
-    this.panel.replaceChildren(renderPanel(this.app, this.host));
+    const app = this.app;
+    const controls = app.mode === 'light' && app.tool === 'pen' && !app.light.covers ? this.pointControls : null;
+    this.panel.replaceChildren(renderPanel(app, this.host, controls));
     this.panel.querySelectorAll('details').forEach((d, i) => { if (open[i]) d.open = true; });
     this.panel.scrollTop = scroll;
   }
@@ -233,8 +250,13 @@ export class Workspace {
     if (d?.kind === 'square') { const [a, b] = d.pts[d.pts.length - 1]!; x.strokeRect(d.x0, d.y0, a - d.x0, b - d.y0); }
     if (this.pen.length) {
       x.beginPath(); this.pen.forEach(([a, b], i) => (i ? x.lineTo(a, b) : x.moveTo(a, b)));
-      if (this.hover) x.lineTo(this.hover[0], this.hover[1]);
+      if (this.hover && this.pen.length < Number(this.pointLimit.value)) x.lineTo(this.hover[0], this.hover[1]);
       x.stroke();
+      if (this.pen.length === Number(this.pointLimit.value)) {
+        const [ax, ay] = this.pen[0]!, [bx, by] = this.pen[this.pen.length - 1]!;
+        x.beginPath(); x.moveTo(bx, by); x.lineTo(ax, ay);
+        x.setLineDash([4 / this.zoom, 4 / this.zoom]); x.stroke(); x.setLineDash([]);
+      }
       for (const [a, b] of this.pen) { x.fillStyle = '#f2a541'; x.fillRect(a - 3 / this.zoom, b - 3 / this.zoom, 6 / this.zoom, 6 / this.zoom); }
     }
     if (this.hover && (app.tool === 'brush' || app.tool === 'eraser') && (app.mode === 'fill' || app.mode === 'check')) {
@@ -296,7 +318,13 @@ export class Workspace {
         if (app.light.covers) { toast(`${app.light.name} covers all colour. Choose Shadow or another light to draw shapes.`); break; }
         const first = this.pen[0];
         if (first && this.pen.length > 2 && Math.hypot(first[0] - x, first[1] - y) * this.zoom < 10) this.finishPen();
-        else this.pen.push([x, y]);
+        else if (this.pen.length < Number(this.pointLimit.value)) {
+          const last = this.pen[this.pen.length - 1];
+          if (last && Math.hypot(last[0] - x, last[1] - y) * this.zoom < 2) break;
+          this.penLight = app.lightId;
+          this.pen.push([x, y]);
+          this.updatePoints();
+        }
         break;
       }
       case 'circle': case 'square':
@@ -342,8 +370,31 @@ export class Workspace {
   }
 
   private finishPen(): void {
-    if (this.pen.length > 2) this.app.addShape(this.pen);
+    if (this.pen.length < 3) return;
+    const points = this.pen;
+    this.clearPoints();
+    this.app.addShape(points);
+  }
+
+  private clearPoints(): void {
     this.pen = [];
+    this.penLight = null;
+    this.updatePoints();
+  }
+
+  private undoPoint(): void {
+    this.pen.pop();
+    if (!this.pen.length) this.penLight = null;
+    this.updatePoints();
+  }
+
+  private updatePoints(): void {
+    const count = this.pen.length, limit = Number(this.pointLimit.value);
+    this.pointCount.textContent = count === 0 ? 'Tap the canvas to place at least 3 points.'
+      : count === limit ? `${count} of ${limit} points. Ready to finish.` : `${count} of ${limit} points.`;
+    this.finishPoints.disabled = count < 3;
+    this.removePoint.disabled = count === 0;
+    for (const option of this.pointLimit.options) option.disabled = Number(option.value) < count;
     this.schedule();
   }
 
@@ -364,8 +415,9 @@ export class Workspace {
     if (k === '.') { app.stepDrawing(1); return true; }
     if (e.key === 'ArrowLeft') { app.step(-1); return true; }
     if (e.key === 'ArrowRight') { app.step(1); return true; }
-    if (e.key === 'Enter' && this.pen.length) { this.finishPen(); return true; }
-    if (e.key === 'Escape') { if (this.pen.length) { this.pen = []; this.schedule(); return true; } return false; }
+    if (e.key === 'Enter' && this.pen.length && t.tagName !== 'BUTTON') { this.finishPen(); return true; }
+    if (e.key === 'Escape') { if (this.pen.length) { this.clearPoints(); return true; } return false; }
+    if (e.key === 'Backspace' && this.pen.length) { this.undoPoint(); return true; }
     if ((e.key === 'Delete' || e.key === 'Backspace') && app.selected) { app.deleteShape(); return true; }
     if (/^[1-9]$/.test(k) && (app.mode === 'fill' || app.mode === 'check')) {
       const s = app.project?.swatches[Number(k) - 1];
@@ -373,7 +425,7 @@ export class Workspace {
       return true;
     }
     const tool = (Object.keys(TOOL_INFO) as Tool[]).find((q) => TOOL_INFO[q].key.toLowerCase() === k);
-    if (tool && MODE_TOOLS[app.mode].includes(tool)) { app.setTool(tool); this.pen = []; return true; }
+    if (tool && MODE_TOOLS[app.mode].includes(tool)) { app.setTool(tool); return true; }
     if (k === 'k' && app.mode === 'light') { toast(app.toggleKey()); return true; }
     if (k === 'o') { app.view.onion = !app.view.onion; app.emit('canvas'); this.railRender(); return true; }
     if (k === 'g') { app.view.grey = !app.view.grey; app.emit('canvas'); this.railRender(); return true; }

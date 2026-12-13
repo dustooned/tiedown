@@ -63,7 +63,7 @@ export async function openProject(entries: FileEntry[]): Promise<Project> {
   }
   const { format: _f, version: _v, ...rest } = raw;
   void _f; void _v;
-  return { ...rest, drawings, source: { ...rest.source, kind: 'tiedown' } } as Project;
+  return { ...rest, drawings } as Project;
 }
 
 export function isTieDownJson(text: string): boolean {

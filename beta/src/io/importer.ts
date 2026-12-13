@@ -47,7 +47,7 @@ async function inspectZip(blob: Blob, name: string): Promise<Found> {
     const pj = z.entries.find((e) => shownName(e) === 'project.json')!;
     const text = new TextDecoder().decode(await entryBytes(pj));
     if (text.includes('"format":"tiedown"')) return { kind: 'tiedown', open: () => openProject(z.entries) };
-    return { kind: '2dope', name, file: await readTwoDope(z.entries) };
+    return { kind: '2dope', name, file: await readTwoDope(z.entries, z.skipped === 0) };
   }
   const nested = z.entries.filter((e) => /\.(2dope|tiedown)$/i.test(shownName(e)));
   if (nested.length) {

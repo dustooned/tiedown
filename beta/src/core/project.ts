@@ -87,8 +87,20 @@ export interface Project {
   approved: Record<number, true>;
   /** Playback and export range, 1-based inclusive frames. */
   range: [number, number];
-  source: { kind: 'sample' | 'images' | '2dope' | 'tiedown'; name: string; note?: string };
+  source: {
+    kind: 'sample' | 'images' | '2dope' | 'tiedown';
+    name: string;
+    note?: string;
+    /** Original 2Dope layer and its first imported frame (zero-based in the main comp). */
+    twoDope?: { layerId: string; firstFrame: number; archiveKey?: string };
+  };
   nextShape: number;
+}
+
+export function holdsLocked(p: Project): boolean {
+  // Early TieDown saves could lose the source type after being reopened and saved again.
+  return p.source.kind === '2dope' || !!p.source.twoDope ||
+    (p.source.kind === 'tiedown' && /\.2dope$/i.test(p.source.name));
 }
 
 export function defaultLights(): Light[] {

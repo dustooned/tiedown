@@ -38,12 +38,12 @@ The manual opens from the app (book button) or at `/manual.html`.
 - **Light**: lit side, shadow, ambient, rim, bounce (plus occlusion and highlight). Shapes
   (circle, square, points) with edge softness and strength that stay inside a chosen part, add or
   cut away, and keys on drawings with smooth movement between them.
-- **Send**: PNG layer sequences in a ZIP (a folder per layer plus a README with stacking order and
-  blend modes), `.tiedown` project save, autosave to the browser.
+- **Send**: a 2Dope copy with Line, Color, and Shadow in a precomp, PNG layer sequences in a ZIP
+  with stacking instructions, `.tiedown` project save, and browser autosave.
 - Four screen styles (Minimal, Simple, Studio, Classic), a six-card tour, an illustrated manual,
   undo and redo, and keyboard shortcuts.
 
 ## Not yet
 
-MP4 export, video import, writing colour and light back into the `.2dope` as a precomp, vector
-lines from 2Dope, and GIF/PSD/OpenRaster import. See `TieDown/TieDown-Build-Plan.md`.
+MP4 export, video import, returning lighting passes beyond Shadow, displaying 2Dope vector lines,
+and GIF/PSD/OpenRaster import. See `TieDown/TieDown-Build-Plan.md`.

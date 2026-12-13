@@ -51,7 +51,7 @@
           <tr><td><b>A ZIP</b> of pictures</td><td>Opened in place. Hidden system files are skipped. If the ZIP has a <code>lines</code> folder, that folder is used.</td></tr>
           <tr><td><b>.tiedown</b> project</td><td>Everything comes back: swatches, fills, shapes, keys, flags and approvals.</td></tr>
         </table>
-        <p><b>Holds.</b> When the same picture repeats, TieDown joins the repeats into one drawing held for several frames, so you colour it once. The timeline shows each drawing as wide as it is held. In Open you can make the current drawing <em>Shorter</em> or <em>Longer</em>.</p>
+        <p><b>Holds.</b> When the same imported picture repeats, TieDown joins the repeats into one drawing held for several frames, so you colour it once. The timeline shows each drawing as wide as it is held. Use <em>Shorter</em> or <em>Longer</em> in Open to adjust picture holds. Holds from a 2Dope shot are locked. Edit those in 2Dope.</p>
         <p><b>White backgrounds.</b> Fill finds lines by how see-through the picture is. A picture with a solid white background has its white lifted off automatically, keeping the true line colour at soft edges. You will see a note when this happens.</p>
         <div class="tip warn"><b>Vector lines from 2Dope.</b> This beta shows the painted (pixel) line of each 2Dope drawing. If your drawings use vector strokes, TieDown tells you; flatten them in 2Dope first.</div>
 
@@ -98,7 +98,8 @@
         </table>
 
         <h3 id="shapes">Shapes and parts</h3>
-        <p>Choose a light, choose the part it stays inside (<em>Stays inside</em>), then draw: <kbd>C</kbd> circle, <kbd>R</kbd> square, <kbd>P</kbd> points (click around, <kbd>Enter</kbd> to close). The shape is clipped to that part, so a shadow on the face never spills onto the collar, even across the line. Choose <em>Cut away</em> before drawing to make a shape that removes light instead.</p>
+        <p>Choose a light and the part it stays inside (<em>Stays inside</em>). Drag with <kbd>C</kbd> for a circle or <kbd>R</kbd> for a square. Choose <kbd>P</kbd> for a custom shape and tap or click at least three corners. The point limit starts at eight. Choose 4, 6, 8 or 12 in <em>Custom shape</em>. Tap <em>Finish</em>, tap the first point again, or press <kbd>Enter</kbd> to close. Use <em>Remove last point</em> or <kbd>Backspace</kbd> to fix a point before closing.</p>
+        <p>The shape is clipped to its part, so a shadow on the face stays off the collar even when the outline crosses the line. Choose <em>Cut away</em> before drawing to make a shape that removes light.</p>
         <p>Each shape has its own <b>edge softness</b> (0 is a hard cel edge) and <b>strength</b>. The light itself has an overall strength and colour.</p>
 
         <h3 id="keys">Keys</h3>
@@ -109,7 +110,8 @@
         <span data-art="sendStep"></span>
         <p>Choose which layers to export and the frame range, then press <em>PNG layers (ZIP)</em>. Inside you get a folder per layer (line, colour, each light) with matching frame numbers, an optional combined folder, and a <code>README.txt</code> listing the stacking order, blend modes and opacities for your editor or compositor.</p>
         <p>Press <em>Save project</em> (<kbd>Ctrl</kbd>+<kbd>S</kbd>) to keep a <code>.tiedown</code> file. Keep it next to your original <code>.2dope</code> or pictures: the original holds the drawing, the project holds colour and light. TieDown also autosaves every minute to this browser.</p>
-        <div class="tip warn"><b>Coming next.</b> MP4 export, video import, and sending colour and light back into your .2dope as a precomp are planned for the next betas.</div>
+        <p><b>Back to 2Dope.</b> For a shot opened from a <code>.2dope</code>, this downloads a separate copy with a TieDown precomp above the original drawing layer. The precomp holds Line, Color and Shadow over the whole imported layer. Use their switches to control what is visible when you open the copy. If you reopened a TieDown project, choose the original <code>.2dope</code> when prompted.</p>
+        <div class="tip warn"><b>Coming next.</b> MP4 export and video import are planned for the next betas.</div>
 
         <h2 id="styles"><span data-icon="styles"></span> Screen styles</h2>
         <span data-art="styles"></span>

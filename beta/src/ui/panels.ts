@@ -2,7 +2,7 @@
  * The side panel: what you can set in the current mode, in plain words, with a short "how" card
  * at the bottom that teaches the step. Everything advanced sits under a "More" fold.
  */
-import type { LightId } from '../core/project';
+import { holdsLocked, type LightId } from '../core/project';
 import { exportPngLayers, download } from '../io/exportpng';
 import { decode, suggestColors } from '../io/images';
 import type { App, Mode } from './app';
@@ -16,6 +16,7 @@ export interface PanelHost {
   open(): void;
   sample(): void;
   save(): void;
+  sendToTwoDope(): void;
   prefs: Prefs;
   setPrefs(p: Partial<Prefs>): void;
 }
@@ -47,14 +48,14 @@ function toggle(label: string, on: boolean, fn: (v: boolean) => void, help?: str
   return h('label', { class: 'toggle', title: help ?? null }, box, h('span', {}, label));
 }
 
-export function renderPanel(app: App, host: PanelHost): HTMLElement {
+export function renderPanel(app: App, host: PanelHost, pointControls: HTMLElement | null = null): HTMLElement {
   const p = app.project!;
   const body = h('div', { class: 'pnl-body' });
   switch (app.mode) {
     case 'open': body.append(...openPanel(app, host)); break;
     case 'fill': body.append(...fillPanel(app)); break;
     case 'check': body.append(...checkPanel(app)); break;
-    case 'light': body.append(...lightPanel(app)); break;
+    case 'light': body.append(...lightPanel(app, pointControls)); break;
     case 'send': body.append(...sendPanel(app, host)); break;
   }
   const hint = HINTS[app.mode];
@@ -80,11 +81,11 @@ function openPanel(app: App, host: PanelHost): Node[] {
     ),
     section('Timing',
       h('p', { class: 'muted' }, `Drawing ${e.drawing + 1} is held for ${e.length} frame${e.length > 1 ? 's' : ''}.`),
-      h('div', { class: 'stepper' },
+      holdsLocked(p) ? h('p', { class: 'muted small' }, '2Dope timing is locked. Change holds in 2Dope.') : h('div', { class: 'stepper' },
         btn('Shorter', () => app.setHold(ei, e.length - 1), 'minus'),
         h('b', {}, String(e.length)),
         btn('Longer', () => app.setHold(ei, e.length + 1), 'plus')),
-      h('p', { class: 'muted small' }, 'Repeated pictures were already joined into holds, so each drawing is coloured once.'),
+      !holdsLocked(p) && h('p', { class: 'muted small' }, 'Repeated pictures were already joined into holds, so each drawing is coloured once.'),
     ),
     section('Behind the drawing',
       h('div', { class: 'chips' }, ...(['paper', 'white', 'grey', 'dark', 'none'] as const).map((b) =>
@@ -199,7 +200,7 @@ function partSelect(app: App): HTMLElement {
 
 // ---- Light
 
-function lightPanel(app: App): Node[] {
+function lightPanel(app: App, pointControls: HTMLElement | null): Node[] {
   const p = app.project!;
   const row = (id: LightId) => {
     const l = p.lights.find((q) => q.id === id)!;
@@ -218,6 +219,7 @@ function lightPanel(app: App): Node[] {
   const main = p.lights.filter((q) => !q.more).map((q) => row(q.id));
   const more = p.lights.filter((q) => q.more).map((q) => row(q.id));
   return [
+    ...(pointControls ? [pointControls] : []),
     section('Lights', ...main, fold('More lights', ...more)),
     section(l.name,
       slider('Strength', l.strength, 0, 100, (v) => app.editLight(l.id, { strength: v }), '%'),
@@ -228,7 +230,7 @@ function lightPanel(app: App): Node[] {
           h('button', { type: 'button', class: app.newRemove ? 'on' : '', 'aria-pressed': String(app.newRemove), onclick: () => { app.newRemove = true; app.emit('panel'); } }, icon('minus', 'mini'), 'Cut away')),
         h('ul', { class: 'keys' },
           h('li', {}, h('kbd', {}, 'C'), ' Circle and ', h('kbd', {}, 'R'), ' Square: drag to draw'),
-          h('li', {}, h('kbd', {}, 'P'), ' Points: click around, Enter to finish'),
+          h('li', {}, h('kbd', {}, 'P'), ' Points: tap corners, then Finish'),
           h('li', {}, h('kbd', {}, 'V'), ' Move: drag a shape on this drawing to key it')))),
     s ? section(`Shape ${s.id}`,
       slider('Edge softness', s.soft, 0, 60, (v) => app.editShape(s, { soft: v }), ' px'),
@@ -273,10 +275,15 @@ function sendPanel(app: App, host: PanelHost): Node[] {
       }, 'zip', 'btn primary wide'),
       btn('Save project (.tiedown)', host.save, 'save', 'btn wide'),
       h('p', { class: 'muted small' }, 'Keep both files: your .2dope or pictures, and the .tiedown project with every swatch, shape and key.')),
+    section('2Dope',
+      p.source.twoDope?.archiveKey
+        ? btn('Back to 2Dope', host.sendToTwoDope, 'save', 'btn wide') : null,
+      p.source.twoDope?.archiveKey
+        ? h('p', { class: 'muted small' }, 'Downloads a new .2dope with Line, Color and Shadow across the full source layer. Use the switches above for those three layers. For other lights, use PNG layers.')
+        : h('p', { class: 'muted small' }, 'Open an original .2dope to send Line, Color and Shadow back to 2Dope.')),
     section('Coming next',
       h('ul', { class: 'soon' },
         h('li', {}, 'MP4 video export'),
-        h('li', {}, 'Sending colour and light back into your .2dope as a precomp'),
         h('li', {}, 'Video import and a web link to share'))),
   ];
 }

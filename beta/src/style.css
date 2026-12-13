@@ -136,6 +136,7 @@ kbd { font: 600 11px/1 ui-monospace, Consolas, monospace; border: 1px solid var(
 .pnl-body { padding: 2px 12px 16px; }
 .pnl-sec { padding: 10px 0; border-bottom: 1px solid var(--line); }
 .pnl-sec h3 { font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin-bottom: 8px; }
+.point-controls .btn:disabled { opacity: .5; cursor: default; }
 .pnl-fold { padding: 8px 0; border-bottom: 1px solid var(--line); }
 .pnl-fold summary { cursor: pointer; color: var(--muted); }
 .pnl-fold summary:hover { color: var(--text); }

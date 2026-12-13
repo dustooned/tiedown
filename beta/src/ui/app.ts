@@ -6,7 +6,7 @@ import { compareDrawings, sizeChange } from '../core/check';
 import { detectDevice, type DeviceInfo } from '../core/device';
 import { History } from '../core/history';
 import {
-  circlePoints, exposureAt, exposureStarts, nextSwatchId, placeAt, placedPoints, setKey, squarePoints, swatchName, totalFrames,
+  circlePoints, exposureAt, exposureStarts, holdsLocked, nextSwatchId, placeAt, placedPoints, setKey, squarePoints, swatchName, totalFrames,
   type Key, type LightId, type Project, type Shape,
 } from '../core/project';
 import { DEFAULT_FILL, fillFrom, polygonMask, prepareFill, type FillMap, type FillOptions } from '../fill/fill';
@@ -444,7 +444,7 @@ export class App {
   /** Change how many frames a drawing is held for. */
   setHold(ei: number, length: number): void {
     const p = this.project, e = p?.exposures[ei];
-    if (!p || !e) return;
+    if (!p || !e || holdsLocked(p)) return;
     const was = e.length, now = Math.max(1, Math.min(48, Math.round(length)));
     if (was === now) return;
     const set = (n: number) => {
