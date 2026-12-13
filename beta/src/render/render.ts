@@ -3,9 +3,10 @@
  * Every layer can also be drawn alone (for PNG export and the export switches).
  */
 import {
-  ORIGINAL_PAINT, placedPoints, supportsDirectionalEdge,
+  ORIGINAL_PAINT, supportsDirectionalEdge,
   type DirectionalEdge, type Drawing, type Gradient, type Light, type Project, type ShadowSuggestion, type Shape,
 } from '../core/project';
+import { pathBounds, posedLightPath, traceLightPath, type LightPath } from '../core/lightpath';
 import { hexRgb, paintAlpha } from '../core/paint';
 import { connectedPart, shadowSuggestionApplies } from '../core/shadow-transfer';
 
@@ -48,18 +49,21 @@ function soften(c: HTMLCanvasElement, px: number): void {
 
 // ---- caches: a drawing's colour and part masks are rebuilt only when its paint or the swatches change
 
-const cache = new Map<string, HTMLCanvasElement>();
+interface PaintLayer { canvas: HTMLCanvasElement; pigment?: HTMLCanvasElement }
+const paintCache = new Map<string, PaintLayer>();
+const maskCache = new Map<string, HTMLCanvasElement>();
 let swatchSig = '';
 let cacheDrawings: Drawing[] | undefined;
 let connectedMask: {
   drawing: Drawing; rev: number; anchor: number; part: number; canvas: HTMLCanvasElement;
   bounds?: [number, number, number, number];
 } | undefined;
-export function clearCache(): void { cache.clear(); cacheDrawings = undefined; connectedMask = undefined; }
+export function clearCache(): void { paintCache.clear(); maskCache.clear(); cacheDrawings = undefined; connectedMask = undefined; }
 function useCache(p: Project): void {
   const sig = p.swatches.map((s) => `${s.id}:${s.sourceRgb}:${s.color}:${s.grad ? s.grad.kind + s.grad.color2 + s.grad.angle : ''}`).join('|');
   if (cacheDrawings !== p.drawings || sig !== swatchSig) {
-    cache.clear();
+    paintCache.clear();
+    maskCache.clear();
     cacheDrawings = p.drawings;
     swatchSig = sig;
   }
@@ -86,29 +90,36 @@ function gradientPaint(ctx: CanvasRenderingContext2D, color: string, grad: Gradi
 
 /** The colour layer of a drawing: each swatch painted where the paint says, gradients across the part. */
 export function colorLayer(p: Project, di: number): HTMLCanvasElement {
+  return paintLayer(p, di).canvas;
+}
+
+function paintLayer(p: Project, di: number): PaintLayer {
   useCache(p);
   const d = p.drawings[di]!;
-  const key = `c${di}:${d.rev}`;
-  const hit = cache.get(key);
+  const key = `${di}:${d.rev}`;
+  const hit = paintCache.get(key);
   if (hit) return hit;
   const { width: w, height: h } = p;
   const c = makeCanvas(w, h), x = c.getContext('2d')!;
   const img = x.createImageData(w, h);
   const swatches = new Map(p.swatches.map((s) => [s.id, { rgb: hexRgb(s.color), original: s.sourceRgb }]));
   const source = d.sourceFill?.image.data;
+  let translucent = false;
   for (let i = 0; i < d.paint.length; i++) {
     const id = d.paint[i]!, offset = i * 4;
     if (!id) continue;
     if (source && id === ORIGINAL_PAINT) {
       for (let c = 0; c < 4; c++) img.data[offset + c] = source[offset + c]!;
-      continue;
+    } else {
+      const swatch = swatches.get(id);
+      if (!swatch) continue;
+      img.data[offset] = swatch.rgb >> 16;
+      img.data[offset + 1] = (swatch.rgb >> 8) & 255;
+      img.data[offset + 2] = swatch.rgb & 255;
+      img.data[offset + 3] = paintAlpha(id, source, offset, swatch.original);
     }
-    const swatch = swatches.get(id);
-    if (!swatch) continue;
-    img.data[offset] = swatch.rgb >> 16;
-    img.data[offset + 1] = (swatch.rgb >> 8) & 255;
-    img.data[offset + 2] = swatch.rgb & 255;
-    img.data[offset + 3] = paintAlpha(id, source, offset, swatch.original);
+    const alpha = img.data[offset + 3]!;
+    translucent ||= alpha > 0 && alpha < 255;
   }
   for (const s of p.swatches) {
     if (!s.grad) continue;
@@ -133,16 +144,25 @@ export function colorLayer(p: Project, di: number): HTMLCanvasElement {
     x.clearRect(x0, y0, gw, gh);
   }
   x.putImageData(img, 0, 0);
-  cache.set(key, c);
-  return c;
+  const layer: PaintLayer = { canvas: c };
+  if (translucent) {
+    // Use the original RGB at translucent pixels so blending never reads a colour rounded by alpha.
+    for (let alpha = 3; alpha < img.data.length; alpha += 4) {
+      if (img.data[alpha]) img.data[alpha] = 255;
+    }
+    layer.pigment = makeCanvas(w, h);
+    layer.pigment.getContext('2d')!.putImageData(img, 0, 0);
+  }
+  paintCache.set(key, layer);
+  return layer;
 }
 
 /** White where a part is painted (part 0 = anything painted). */
 export function partMask(p: Project, di: number, part: number, usePaintOpacity = true): HTMLCanvasElement {
   useCache(p);
   const d = p.drawings[di]!;
-  const key = `m${di}:${part}:${d.rev}:${usePaintOpacity}`;
-  const hit = cache.get(key);
+  const key = `${di}:${part}:${d.rev}:${usePaintOpacity}`;
+  const hit = maskCache.get(key);
   if (hit) return hit;
   const c = makeCanvas(p.width, p.height), x = c.getContext('2d')!;
   const img = x.createImageData(p.width, p.height);
@@ -157,7 +177,7 @@ export function partMask(p: Project, di: number, part: number, usePaintOpacity =
     }
   }
   x.putImageData(img, 0, 0);
-  cache.set(key, c);
+  maskCache.set(key, c);
   return c;
 }
 
@@ -177,7 +197,7 @@ export function checkPreview(p: Project, di: number, swatch?: number): HTMLCanva
     g.drawImage(highlight, 0, 0);
     g.globalAlpha = 1;
   }
-  g.drawImage(lineOf(p.drawings[di]!), 0, 0, c.width, c.height);
+  g.drawImage(inkLayer(p, di), 0, 0, c.width, c.height);
   return c;
 }
 
@@ -193,10 +213,51 @@ export function lineOf(d: Drawing): HTMLCanvasElement {
   return c;
 }
 
-function tracePath(x: CanvasRenderingContext2D, pts: [number, number][]): void {
-  x.beginPath();
-  pts.forEach(([px, py], i) => (i ? x.lineTo(px, py) : x.moveTo(px, py)));
-  x.closePath();
+const inkCache = new WeakMap<Drawing, { revision: number; signature: string; canvas: HTMLCanvasElement }>();
+
+/** Part colours follow the flat swatch. Nearby paint also reaches the ink's antialiased edge. */
+function inkPart(paint: Uint8Array, width: number, height: number, index: number): number {
+  if (paint[index]) return paint[index]!;
+  const x = index % width, y = Math.floor(index / width);
+  let distance = 17, part = 0;
+  for (let yy = Math.max(0, y - 4); yy <= Math.min(height - 1, y + 4); yy++) {
+    for (let xx = Math.max(0, x - 4); xx <= Math.min(width - 1, x + 4); xx++) {
+      const nearby = paint[yy * width + xx]!, d = (xx - x) ** 2 + (yy - y) ** 2;
+      if (!nearby || d > distance) continue;
+      if (d === distance && nearby !== part) part = 0;
+      if (d < distance) { distance = d; part = nearby; }
+    }
+  }
+  return part;
+}
+
+/** Styled ink shares the original alpha. Brush marks take precedence over shot-wide colours. */
+export function inkLayer(p: Project, di: number): HTMLCanvasElement {
+  const d = p.drawings[di]!, rules = Object.entries(p.inkColors ?? {});
+  if (!d.ink && !rules.length) return lineOf(d);
+  const signature = JSON.stringify([rules, d.ink ? p.swatches.map((s) => [s.id, s.color]) : []]);
+  const cached = inkCache.get(d);
+  if (cached?.revision === d.rev && cached.signature === signature) return cached.canvas;
+  const tints = new Map(rules.map(([part, color]) => [Number(part), hexRgb(color)]));
+  const brushes = new Map(p.swatches.map((s) => [s.id, hexRgb(s.color)]));
+  const hasParts = rules.some(([part]) => part !== '0');
+  const { data, width, height } = d.line;
+  let styled: Uint8ClampedArray<ArrayBuffer> | undefined;
+  for (let i = 0; i < d.paint.length; i++) {
+    const offset = i * 4;
+    if (!data[offset + 3]) continue;
+    const brush = brushes.get(d.ink?.[i] ?? 0);
+    const rgb = brush ?? (hasParts ? tints.get(inkPart(d.paint, width, height, i)) : undefined) ?? tints.get(0);
+    if (rgb === undefined || !Number.isFinite(rgb) || rgb === ((data[offset]! << 16) | (data[offset + 1]! << 8) | data[offset + 2]!)) continue;
+    styled ??= new Uint8ClampedArray(data);
+    styled[offset] = rgb >> 16;
+    styled[offset + 1] = (rgb >> 8) & 255;
+    styled[offset + 2] = rgb & 255;
+  }
+  const canvas = styled ? makeCanvas(width, height) : lineOf(d);
+  if (styled) canvas.getContext('2d')!.putImageData(new ImageData(styled, width, height), 0, 0);
+  inkCache.set(d, { revision: d.rev, signature, canvas });
+  return canvas;
 }
 
 /**
@@ -254,11 +315,11 @@ function connectedPartMask(p: Project, di: number, suggestion: ShadowSuggestion)
   return connectedMask = { drawing, rev: drawing.rev, anchor, part, canvas, bounds: region?.bounds };
 }
 
-function shapeMask(points: [number, number][], color: string, width: number, height: number, x = 0, y = 0): HTMLCanvasElement {
+function shapeMask(path: LightPath, color: string, width: number, height: number, x = 0, y = 0): HTMLCanvasElement {
   const canvas = makeCanvas(width, height), ctx = canvas.getContext('2d')!;
   ctx.translate(-x, -y);
   ctx.fillStyle = color;
-  tracePath(ctx, points);
+  traceLightPath(ctx, path);
   ctx.fill();
   ctx.resetTransform();
   return canvas;
@@ -268,25 +329,25 @@ function shapeMask(points: [number, number][], color: string, width: number, hei
 const EDGE_WEIGHTS = [112 / 256, 64 / 256, 40 / 256, 24 / 256, 16 / 256];
 
 function directionalMask(
-  c: HTMLCanvasElement, points: [number, number][], color: string, edge: DirectionalEdge,
+  c: HTMLCanvasElement, path: LightPath, color: string, edge: DirectionalEdge,
 ): { canvas: HTMLCanvasElement; x: number; y: number } | null {
   const distance = Math.max(0, Math.min(120, edge.distance)), softness = Math.max(0, Math.min(60, edge.softness));
   const angle = (edge.angle % 360) * Math.PI / 180;
   const dx = Math.cos(angle) * distance, dy = Math.sin(angle) * distance;
   const pad = Math.ceil(4 * softness) + 2;
-  const xs = points.map(([x]) => x), ys = points.map(([, y]) => y);
+  const [minX, minY, maxX, maxY] = pathBounds(path);
   // Keep source pixels just outside the frame that can be blurred or shifted onto it.
-  const left = Math.max(Math.floor(Math.min(...xs)) - pad, Math.floor(-Math.max(dx, 0)) - pad);
-  const top = Math.max(Math.floor(Math.min(...ys)) - pad, Math.floor(-Math.max(dy, 0)) - pad);
-  const right = Math.min(Math.ceil(Math.max(...xs)) + pad, c.width + Math.ceil(-Math.min(dx, 0)) + pad);
-  const bottom = Math.min(Math.ceil(Math.max(...ys)) + pad, c.height + Math.ceil(-Math.min(dy, 0)) + pad);
+  const left = Math.max(Math.floor(minX) - pad, Math.floor(-Math.max(dx, 0)) - pad);
+  const top = Math.max(Math.floor(minY) - pad, Math.floor(-Math.max(dy, 0)) - pad);
+  const right = Math.min(Math.ceil(maxX) + pad, c.width + Math.ceil(-Math.min(dx, 0)) + pad);
+  const bottom = Math.min(Math.ceil(maxY) + pad, c.height + Math.ceil(-Math.min(dy, 0)) + pad);
   const x = Math.max(0, Math.floor(left + Math.min(dx, 0)));
   const y = Math.max(0, Math.floor(top + Math.min(dy, 0)));
   const w = Math.min(c.width, Math.ceil(right + Math.max(dx, 0))) - x;
   const h = Math.min(c.height, Math.ceil(bottom + Math.max(dy, 0))) - y;
   if (w <= 0 || h <= 0 || right <= left || bottom <= top) return null;
 
-  const wide = shapeMask(points, color, right - left, bottom - top, left, top);
+  const wide = shapeMask(path, color, right - left, bottom - top, left, top);
   if (!distance) {
     soften(wide, softness);
     return { canvas: wide, x: left, y: top };
@@ -312,19 +373,18 @@ function directionalMask(
 
 function drawShape(c: HTMLCanvasElement, s: Shape, ei: number, color: string, suggestion?: ShadowSuggestion, clip?: HTMLCanvasElement): void {
   if (s.pts.length < 3) return;
-  const points = suggestion?.points ?? placedPoints(s, ei);
+  const path = suggestion ?? posedLightPath(s, ei);
   const edge = s.directionalEdge;
   const directional = edge?.on && supportsDirectionalEdge(s) &&
     [edge.angle, edge.distance, edge.softness].every(Number.isFinite);
-  const raster = directional ? directionalMask(c, points, color, edge) :
-    { canvas: shapeMask(points, color, c.width, c.height), x: 0, y: 0 };
+  const raster = directional ? directionalMask(c, path, color, edge) :
+    { canvas: shapeMask(path, color, c.width, c.height), x: 0, y: 0 };
   if (!raster) return;
   const { canvas, x, y } = raster;
   if (!directional) soften(canvas, s.soft);
   const grad = s.gradient;
   if (!s.remove && grad && Number.isFinite(grad.angle) && /^#[\da-f]{6}$/i.test(grad.color2)) {
-    const xs = points.map(([px]) => px), ys = points.map(([, py]) => py);
-    const left = Math.min(...xs), right = Math.max(...xs), top = Math.min(...ys), bottom = Math.max(...ys);
+    const [left, top, right, bottom] = pathBounds(path);
     const r = Math.max(1, Math.hypot(right - left, bottom - top) / 2);
     const ctx = canvas.getContext('2d')!;
     // Colour the softened mask in drawing coordinates so the taper and its crop cannot shift the gradient.
@@ -366,20 +426,32 @@ export function composeFrame(p: Project, ei: number, show: Show, target?: HTMLCa
   if (show.background) { x.fillStyle = show.background; x.fillRect(0, 0, c.width, c.height); }
   // colour and light are worked out on their own canvas, so blend modes see only the paint
   const art = makeCanvas(p.width, p.height), a = art.getContext('2d')!;
-  if (show.color) a.drawImage(colorLayer(p, e.drawing), 0, 0);
+  const paint = show.color ? paintLayer(p, e.drawing) : undefined;
+  const pigment = paint?.pigment;
+  if (paint && !pigment) a.drawImage(paint.canvas, 0, 0);
+  let mixedPigment = false;
   if (show.lights) {
     for (const light of p.lights) {
-      if (!light.on || show.only?.[light.id] === false) continue;
-      const layer = lightLayer(p, ei, light, true, show.shadowPreview);
+      if (!light.on || light.strength === 0 || show.only?.[light.id] === false) continue;
+      const layer = lightLayer(p, ei, light, !pigment, show.shadowPreview);
       if (!layer) continue;
+      if (pigment && !mixedPigment) {
+        a.drawImage(pigment, 0, 0);
+        mixedPigment = true;
+      }
       a.globalAlpha = light.strength / 100;
       a.globalCompositeOperation = show.color ? light.blend : 'source-over';
       a.drawImage(layer, 0, 0);
     }
     a.globalAlpha = 1; a.globalCompositeOperation = 'source-over';
   }
+  if (paint && pigment) {
+    // Apply paint coverage once. Adding clipped light on top of translucent paint thickens its edge.
+    if (mixedPigment) a.globalCompositeOperation = 'destination-in';
+    a.drawImage(paint.canvas, 0, 0);
+  }
   x.drawImage(art, 0, 0);
-  if (show.line) x.drawImage(lineOf(p.drawings[e.drawing]!), 0, 0);
+  if (show.line) x.drawImage(inkLayer(p, e.drawing), 0, 0);
   return c;
 }
 

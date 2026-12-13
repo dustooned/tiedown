@@ -1,7 +1,7 @@
 import { BlobReader, BlobWriter, TextReader, ZipWriter } from '@zip.js/zip.js';
 import { totalFrames, type Project } from '../core/project';
 import { preservesSourceFill } from '../core/paint';
-import { colorLayer, lightLayer } from '../render/render';
+import { colorLayer, inkLayer, lightLayer, lineOf } from '../render/render';
 import type { ExportChoice } from './exportpng';
 import type { LayerFile, TwoDopeFile } from './twodope';
 import { compFrames, layerTiming } from './twodope-timing';
@@ -79,8 +79,11 @@ export async function exportTwoDope(
   const {
     exposures, play, loop, speed, single, timeRemap, parts, tweenVectors, cel, painted, still, alphaLock, ...placement
   } = source;
-  // Reuse the original PNG bytes, with distinct drawing IDs so line edits in 2Dope are independent.
+  // Reuse unstyled PNGs and vectors. New raster ink belongs to the copy's independent drawings.
   const lineDrawings = new Map<string, string>();
+  const projectLines = new Map(p.drawings.map((d, i) => [d.id, i]));
+  const tintedLines = new Map<string, HTMLCanvasElement>();
+  const shotInk = Object.keys(p.inkColors ?? {}).length > 0;
   const lineExposures = exposures?.map((exposure) => {
     let id = lineDrawings.get(exposure.drawing);
     if (!id) {
@@ -88,7 +91,17 @@ export async function exportTwoDope(
       if (!drawing) throw new Error('A drawing is missing from the original layer.');
       id = `${prefix}-line-${lineDrawings.size + 1}`;
       lineDrawings.set(exposure.drawing, id);
-      file.drawings[id] = { ...drawing, num: celNumber(), fill: null };
+      const copy = { ...drawing, num: celNumber(), fill: null };
+      file.drawings[id] = copy;
+      const di = projectLines.get(exposure.drawing);
+      if (di !== undefined && drawing.line && (shotInk || p.drawings[di]!.ink)) {
+        const styled = inkLayer(p, di);
+        if (styled !== lineOf(p.drawings[di]!)) {
+          const asset = `assets/${id}.png`;
+          copy.line = asset;
+          tintedLines.set(asset, styled);
+        }
+      }
     }
     return { drawing: id, length: exposure.length, ease: exposure.ease };
   });
@@ -125,13 +138,17 @@ export async function exportTwoDope(
   source.visible = false;
 
   const zip = new ZipWriter(new BlobWriter('application/zip'), { useWebWorkers: false });
-  const progressTotal = src.entries.size - 1 + p.exposures.length;
+  const progressTotal = src.entries.size - 1 + p.exposures.length + tintedLines.size;
   let done = 0;
   for (const [name, entry] of src.entries) {
     if (name === 'project.json') continue;
     onProgress?.(done++, progressTotal);
     const blob = await entry.getData(new BlobWriter(), { checkSignature: true });
     await zip.add(name, new BlobReader(blob), { level: 0 });
+  }
+  for (const [name, styled] of tintedLines) {
+    onProgress?.(done++, progressTotal);
+    await zip.add(name, new BlobReader(await png(styled)), { level: 0 });
   }
   const colorDrawings = new Map<number, string>();
   const addDrawing = async (part: string, i: number, canvas: HTMLCanvasElement | null, original: string | null = null) => {

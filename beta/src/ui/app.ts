@@ -6,29 +6,41 @@ import { areas, comparePartAreas } from '../core/check';
 import { detectDevice, type DeviceInfo } from '../core/device';
 import { HAND_PAINT, paintOwner, paintOwners, setPaintOwner } from '../core/fill-ownership';
 import { History } from '../core/history';
+import { lightingChanges, sampleLighting } from '../core/light-check';
+import { outlinePoints, posedLightPath, type Point } from '../core/lightpath';
 import { hexRgb, pixelRgb } from '../core/paint';
+import { lightingSpill, paintSpecks, type PixelReport } from '../core/pixel-check';
 import { samePixels } from '../core/sequence';
 import {
-  circlePoints, exposureAt, exposureStarts, holdsLocked, nextSwatchId, ORIGINAL_PAINT, placeAt, placedPoints, setKey, squarePoints, swatchName, totalFrames,
+  circlePoints, exposureAt, exposureStarts, holdsLocked, nextSwatchId, ORIGINAL_PAINT, placeAt, setKey, squarePoints, swatchName, totalFrames,
   type DirectionalEdge, type FillReview, type Gradient, type Key, type LightId, type Project, type ReferenceImage, type Seed, type ShadowSuggestion, type Shape, type Swatch,
 } from '../core/project';
 import { canCarryShadow, shadowSuggestionApplies, warpShadows } from '../core/shadow-transfer';
 import { DEFAULT_FILL, fillFrom, polygonMask, prepareFill, type FillMap, type FillOptions } from '../fill/fill';
 import { repeatDrawing } from '../fill/repeat';
-import { clearCache } from '../render/render';
+import { clearCache, colorLayer, composeFrame, makeCanvas } from '../render/render';
 
 export type Mode = 'open' | 'fill' | 'check' | 'light' | 'send';
-export type Tool = 'fill' | 'lasso' | 'brush' | 'eraser' | 'picker' | 'edit' | 'corners' | 'pen' | 'circle' | 'square';
+export type Tool = 'fill' | 'lasso' | 'brush' | 'eraser' | 'picker' | 'ink' | 'edit' | 'corners' | 'pen' | 'circle' | 'square';
 
 export const MODE_TOOLS: Record<Mode, Tool[]> = {
   open: [],
-  fill: ['fill', 'lasso', 'brush', 'eraser', 'picker'],
+  fill: ['fill', 'lasso', 'brush', 'eraser', 'picker', 'ink'],
   check: ['fill', 'brush', 'eraser', 'picker'],
   light: ['edit', 'corners', 'pen', 'circle', 'square'],
   send: [],
 };
 
 export interface View { onion: boolean; grey: boolean; partView: boolean; unlit: boolean }
+
+export interface PixelFinding extends PixelReport {
+  kind: 'paint' | 'light' | 'jump' | 'flicker';
+  drawing: number;
+  exposure: number;
+  frame: number;
+  part?: number;
+  shadow?: boolean;
+}
 
 type Listener = (what: 'all' | 'frame' | 'canvas' | 'panel' | 'timeline') => void;
 interface RepeatState {
@@ -50,6 +62,7 @@ export class App {
   tool: Tool = 'fill';
   frame = 1;
   swatch = 1;
+  inkPart = 0;
   lightId: LightId = 'shadow';
   part = 0;
   shape: number | null = null;
@@ -60,6 +73,8 @@ export class App {
   exportChoice = { line: true, color: true, lights: {} as Record<string, boolean>, combined: true };
   playing = false;
   dirty = false;
+  revision = 0;
+  pixelScan: { drawings: number; findings: PixelFinding[] } | null = null;
   readonly history = new History();
   readonly device: DeviceInfo = detectDevice(navigator as Navigator & { deviceMemory?: number });
   private listeners: Listener[] = [];
@@ -70,15 +85,19 @@ export class App {
   emit(what: Parameters<Listener>[0] = 'all'): void { for (const l of this.listeners) l(what); }
 
   load(p: Project): void {
+    this.stop();
     this.project = p;
     this.maps.clear();
     clearCache();
     this.history.clear();
     this.frame = p.range[0];
     this.swatch = p.swatches[0]?.id ?? 1;
+    this.inkPart = 0;
     this.part = 0;
     this.shape = null;
     this.dirty = false;
+    this.revision = 0;
+    this.pixelScan = null;
     this.emit('all');
   }
 
@@ -103,6 +122,12 @@ export class App {
     if (n === this.frame) return;
     this.frame = n;
     this.emit('frame');
+  }
+  setRange(a: number, b: number): void {
+    const p = this.project;
+    if (!p || (p.range[0] === a && p.range[1] === b)) return;
+    p.range = [a, b];
+    this.touch('timeline');
   }
   step(by: number): void { this.setFrame(this.frame + by); }
   /** Jump to the start of the next or previous drawing. */
@@ -181,7 +206,15 @@ export class App {
     this.history.push({ label, undo: () => apply(false), redo: () => apply(true) });
   }
 
-  private touch(): void { this.dirty = true; this.emit('canvas'); this.emit('timeline'); }
+  private touch(what: 'canvas' | 'all' | 'timeline' = 'canvas'): void {
+    const hadScan = this.pixelScan !== null;
+    this.pixelScan = null;
+    this.dirty = true;
+    this.revision++;
+    this.emit(what);
+    if (what === 'canvas') this.emit('timeline');
+    if (hadScan && this.mode === 'check' && what !== 'all') this.emit('panel');
+  }
 
   /** Fill the closed area under a point on the current drawing. `exact` refuses points on a line (drag fill). */
   fillAt(x: number, y: number, exact = false): boolean {
@@ -216,12 +249,17 @@ export class App {
   }
 
   /** A hard round brush stroke (no pressure fade, so flats stay solid). */
-  brush(pts: [number, number][], erase: boolean): void {
+  brush(pts: [number, number][], erase: boolean, ink = false): void {
     const p = this.project;
     if (!p || !pts.length) return;
     const r = this.brushSize / 2, r2 = r * r, w = p.width, h = p.height;
     const hit = new Set<number>();
     const dab = (cx: number, cy: number) => {
+      if (this.brushSize === 1) {
+        const x = Math.floor(cx), y = Math.floor(cy);
+        if (x >= 0 && y >= 0 && x < w && y < h) hit.add(y * w + x);
+        return;
+      }
       for (let y = Math.max(0, Math.floor(cy - r)); y <= Math.min(h - 1, Math.ceil(cy + r)); y++)
         for (let x = Math.max(0, Math.floor(cx - r)); x <= Math.min(w - 1, Math.ceil(cx + r)); x++)
           if ((x - cx) ** 2 + (y - cy) ** 2 <= r2) hit.add(y * w + x);
@@ -231,7 +269,40 @@ export class App {
       const n = Math.max(1, Math.ceil(Math.hypot(x1 - x0, y1 - y0) / Math.max(1, r / 2)));
       for (let s = 0; s <= n; s++) dab(x0 + ((x1 - x0) * s) / n, y0 + ((y1 - y0) * s) / n);
     }
-    this.paintPixels(this.di, [...hit], erase ? 0 : this.swatch, erase ? 'Erase' : 'Brush');
+    if (ink) this.paintInk(hit, erase ? 0 : this.swatch);
+    else this.paintPixels(this.di, [...hit], erase ? 0 : this.swatch, erase ? 'Erase' : 'Brush');
+  }
+
+  private paintInk(hit: Set<number>, swatch: number): void {
+    const d = this.project!.drawings[this.di]!;
+    const changed: [number, number][] = [];
+    for (const i of hit) {
+      const old = d.ink?.[i] ?? 0;
+      if (d.line.data[i * 4 + 3] && old !== swatch) changed.push([i, old]);
+    }
+    if (!changed.length) return;
+    const apply = (painted: boolean) => {
+      const marks = d.ink ??= new Uint8Array(d.paint.length);
+      for (const [i, old] of changed) marks[i] = painted ? swatch : old;
+      if ((!painted || !swatch) && !marks.some(Boolean)) d.ink = undefined;
+      d.rev++;
+      this.touch();
+    };
+    apply(true);
+    this.history.push({ label: 'Ink brush', undo: () => apply(false), redo: () => apply(true) });
+  }
+
+  setInkColor(part: number, color?: string): void {
+    const p = this.project!;
+    const before = p.inkColors?.[part];
+    if (before === color) return;
+    const apply = (value: string | undefined) => {
+      replaceEntry(p.inkColors ??= {}, part, value);
+      this.touch();
+      this.emit('panel');
+    };
+    apply(color);
+    this.history.push({ label: 'Ink colour', undo: () => apply(before), redo: () => apply(color) });
   }
 
   /** Pick an existing swatch, or make one from preserved paint that has no swatch yet. */
@@ -396,6 +467,58 @@ export class App {
     this.gotoDrawing(next);
     return true;
   }
+
+  /** Review at source resolution. A hold shares one render, while a reused cel can have different light keys. */
+  async scanPixels(progress: (done: number, all: number) => void): Promise<void> {
+    const p = this.project;
+    if (!p) return;
+    this.stop();
+    const revision = this.revision, starts = exposureStarts(p);
+    const findings: PixelFinding[] = [], seen = new Set<number>();
+    const lights = p.lights.filter((light) => light.on && light.strength > 0);
+    const shapes = p.shapes.filter((shape) => !shape.remove && shape.strength > 0 && lights.some((light) => light.id === shape.light && !light.covers));
+    const parts = new Set(shapes.some((shape) => shape.part === 0) ? p.swatches.map((s) => s.id) : shapes.map((shape) => shape.part));
+    const lit = shapes.length || lights.some((light) => light.covers) ?
+      makeCanvas(p.width, p.height).getContext('2d', { willReadFrequently: true }) : null;
+    const samples: ReturnType<typeof sampleLighting>[] = [];
+    let paint: ImageData | undefined;
+    let last = -1, slice = 0;
+    for (const [exposure, { drawing }] of p.exposures.entries()) {
+      if (performance.now() >= slice) {
+        progress(exposure, p.exposures.length);
+        await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
+        if (this.project !== p || this.revision !== revision || this.mode !== 'check') return;
+        slice = performance.now() + 24;
+      }
+      if (!lit && seen.has(drawing)) continue;
+      const line = p.drawings[drawing]!.line.data, frame = starts[exposure]!;
+      if (last !== drawing || !paint) {
+        paint = colorLayer(p, drawing).getContext('2d')!.getImageData(0, 0, p.width, p.height);
+        last = drawing;
+      }
+      if (!seen.has(drawing)) {
+        seen.add(drawing);
+        const report = paintSpecks(paint, line);
+        if (report.count) findings.push({ ...report, kind: 'paint', drawing, exposure, frame });
+      }
+      if (lit) {
+        composeFrame(p, exposure, { color: true, line: true, lights: true }, lit.canvas);
+        const pixels = lit.getImageData(0, 0, p.width, p.height).data;
+        const report = lightingSpill(paint, pixels, line);
+        if (report.count) findings.push({ ...report, kind: 'light', drawing, exposure, frame });
+        if (parts.size) samples.push(sampleLighting(parts, p.drawings[drawing]!.paint, paint, pixels, line));
+      }
+    }
+    for (const { kind, part, exposure, spot } of lightingChanges(samples)) {
+      const shadow = shapes.filter((shape) => shape.part === part || shape.part === 0).every((shape) => shape.light === 'shadow');
+      findings.push({ kind, part, shadow, exposure, drawing: p.exposures[exposure]!.drawing,
+        frame: starts[exposure]!, count: 1, spots: [spot] });
+    }
+    findings.sort((a, b) => a.frame - b.frame);
+    this.pixelScan = { drawings: seen.size, findings };
+    this.emit('panel');
+  }
+
   /** Drawings with no paint at all. */
   emptyDrawings(): number[] {
     const p = this.project;
@@ -462,8 +585,7 @@ export class App {
     const before = p.reference;
     const apply = (value: ReferenceImage | undefined) => {
       p.reference = value;
-      this.dirty = true;
-      this.emit('all');
+      this.touch('all');
     };
     const redo = () => apply(reference);
     redo();
@@ -488,14 +610,14 @@ export class App {
     const l = this.project!.lights.find((q) => q.id === id);
     if (!l) return;
     Object.assign(l, change);
-    this.dirty = true;
-    this.emit('canvas'); this.emit('timeline');
+    this.touch();
   }
 
-  addShape(pts: [number, number][]): Shape | null {
+  addShape(pts: [number, number][], tangents?: readonly Point[]): Shape | null {
     const p = this.project;
     if (!p || pts.length < 3 || this.light.covers) return null;
-    const s: Shape = { id: p.nextShape++, light: this.lightId, part: this.part, pts, soft: 6, strength: 100, remove: this.newRemove, keys: [{ at: this.ei, dx: 0, dy: 0, scale: 1 }] };
+    const key: Key = { at: this.ei, dx: 0, dy: 0, scale: 1, ...(tangents?.some(([x, y]) => x || y) ? { tangents } : {}) };
+    const s: Shape = { id: p.nextShape++, light: this.lightId, part: this.part, pts, soft: 6, strength: 100, remove: this.newRemove, keys: [key] };
     const add = () => { p.shapes.push(s); this.shape = s.id; this.light.on = true; this.touch(); this.emit('panel'); };
     const remove = () => { p.shapes = p.shapes.filter((q) => q !== s); if (this.shape === s.id) this.shape = null; this.touch(); this.emit('panel'); };
     add();
@@ -548,8 +670,7 @@ export class App {
     const before = p.shadowSuggestions;
     const apply = (suggestions: ShadowSuggestion[] | undefined) => {
       p.shadowSuggestions = suggestions;
-      this.dirty = true;
-      this.emit('all');
+      this.touch('all');
     };
     const redo = () => apply(next);
     redo();
@@ -571,7 +692,7 @@ export class App {
     const p = this.project;
     if (!p) return null;
     const list = p.shapes.filter((s) => s.light === this.lightId);
-    for (let i = list.length - 1; i >= 0; i--) if (inside(placedPoints(list[i]!, this.ei), x, y)) return list[i]!;
+    for (let i = list.length - 1; i >= 0; i--) if (inside(outlinePoints(posedLightPath(list[i]!, this.ei)), x, y)) return list[i]!;
     return null;
   }
 
@@ -608,6 +729,15 @@ export class App {
     const redo = () => apply(next);
     redo();
     this.history.push({ label: 'Directional edge', undo: () => apply(before), redo });
+  }
+
+  commitSoftness(s: Shape, next: number): void {
+    const before = s.soft;
+    if (before === next) return;
+    const redo = () => this.editShape(s, { soft: next });
+    redo();
+    this.history.push({ label: 'Edge softness', undo: () => this.editShape(s, { soft: before }), redo });
+    this.emit('panel');
   }
 
   commitShapeGradient(s: Shape, next: Gradient | undefined, before = s.gradient): void {
@@ -664,7 +794,7 @@ export class App {
   redo(): string | null { const l = this.history.redo(); if (l) this.emit('all'); return l; }
 }
 
-function inside(pts: [number, number][], x: number, y: number): boolean {
+function inside(pts: readonly Point[], x: number, y: number): boolean {
   let c = false;
   for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
     const [xi, yi] = pts[i]!, [xj, yj] = pts[j]!;

@@ -4,16 +4,18 @@
  * original RGBA fill PNG separately from the editable paint. Version 3 keeps ownership marks
  * in the green channel of the paint PNG for hand edits and automatic fills. Version 4
  * can store a reference image as a separate asset. Version 5 keeps shadow suggestions.
- * Version 6 adds Directional Edge settings to Shadow shapes. Version 7 stores light-shape gradients.
+ * Version 6 adds Directional Edge. Version 7 stores light gradients. Version 8 keeps curve handles.
+ * Version 9 keeps shot ink colours and uses the blue channel of paint PNGs for ink brush marks.
  */
 import { BlobWriter, TextReader, BlobReader as ZBlobReader, ZipWriter, type FileEntry } from '@zip.js/zip.js';
+import { updateFillFlag } from '../core/check';
 import { paintOwner, paintOwners, setPaintOwner } from '../core/fill-ownership';
 import type { Drawing, Project } from '../core/project';
 import { decode, decodePlane } from './images';
 import { entryBlob, entryBytes, shownName } from './zipread';
 
 export const FORMAT = 'tiedown';
-export const VERSION = 7;
+export const VERSION = 9;
 const REFERENCE_PATH = 'reference/image';
 
 function canvasBlob(c: HTMLCanvasElement): Promise<Blob> {
@@ -28,6 +30,7 @@ function paintToCanvas(d: Drawing, w: number, h: number): HTMLCanvasElement {
   for (let i = 0; i < d.paint.length; i++) {
     img.data[i * 4] = d.paint[i]!;
     img.data[i * 4 + 1] = paintOwner(d.paintOwners, i);
+    img.data[i * 4 + 2] = d.ink?.[i] ?? 0;
     img.data[i * 4 + 3] = 255;
   }
   x.putImageData(img, 0, 0);
@@ -42,15 +45,18 @@ function lineToCanvas(d: Drawing): HTMLCanvasElement {
 
 export async function saveProject(p: Project): Promise<Blob> {
   const zip = new ZipWriter(new BlobWriter('application/zip'));
-  const { drawings, reference, shadowSuggestions, ...rest } = p;
-  const version = p.shapes.some((s) => s.gradient) ? VERSION : p.shapes.some((s) => s.directionalEdge) ? 6 : shadowSuggestions?.length ? 5 :
+  const { drawings, reference, shadowSuggestions, inkColors, ...rest } = p;
+  const curved = p.shapes.some((s) => s.keys.some((k) => k.tangents)) || shadowSuggestions?.some((s) => s.tangents);
+  const hasInkColors = !!inkColors && Object.keys(inkColors).length > 0;
+  const version = hasInkColors || drawings.some((d) => d.ink) ? 9 : curved ? 8 : p.shapes.some((s) => s.gradient) ? 7 : p.shapes.some((s) => s.directionalEdge) ? 6 : shadowSuggestions?.length ? 5 :
     reference ? 4 : drawings.some((d) => d.paintOwners) ? 3 : drawings.some((d) => d.sourceFill) ? 2 : 1;
   const json = {
     format: FORMAT, version, ...rest,
     ...(reference ? { reference: { name: reference.name, type: reference.image.type } } : {}),
+    ...(hasInkColors ? { inkColors } : {}),
     ...(shadowSuggestions?.length ? { shadowSuggestions } : {}),
     drawings: drawings.map((d) => ({
-      id: d.id, ...(d.sourceFill ? { sourceFill: true } : {}), ...(d.paintOwners ? { paintOwners: true } : {}),
+      id: d.id, ...(d.sourceFill ? { sourceFill: true } : {}), ...(d.paintOwners ? { paintOwners: true } : {}), ...(d.ink ? { ink: true } : {}),
     })),
   };
   await zip.add('project.json', new TextReader(JSON.stringify(json)));
@@ -77,12 +83,14 @@ export async function openProject(entries: FileEntry[]): Promise<Project> {
     const line = le ? await decode(await entryBlob(le)) : new ImageData(raw.width, raw.height);
     const paint = new Uint8Array(raw.width * raw.height);
     const owners = raw.drawings[i].paintOwners ? paintOwners(paint.length) : undefined;
-    if (owners && !pe) throw new Error('An editable paint picture is missing from this TieDown project.');
+    const ink = raw.version >= 9 && raw.drawings[i].ink ? new Uint8Array(paint.length) : undefined;
+    if ((owners || ink) && !pe) throw new Error('An editable paint picture is missing from this TieDown project.');
     if (pe) {
       const img = await decode(await entryBlob(pe));
       for (let j = 0; j < paint.length; j++) {
         paint[j] = img.data[j * 4]!;
         if (owners) setPaintOwner(owners, j, img.data[j * 4 + 1]! & 3);
+        if (ink) ink[j] = img.data[j * 4 + 2]!;
       }
     }
     let sourceFill: Drawing['sourceFill'];
@@ -92,7 +100,7 @@ export async function openProject(entries: FileEntry[]): Promise<Project> {
       const png = await entryBlob(entry);
       sourceFill = { image: await decodePlane(png, raw.width, raw.height), png };
     }
-    drawings.push({ id: raw.drawings[i].id, line, paint, paintOwners: owners, sourceFill, rev: 0 });
+    drawings.push({ id: raw.drawings[i].id, line, paint, paintOwners: owners, ink, sourceFill, rev: 0 });
   }
   let reference: Project['reference'];
   if (raw.reference) {
@@ -101,9 +109,10 @@ export async function openProject(entries: FileEntry[]): Promise<Project> {
     const image = await entryBlob(entry);
     reference = { name: String(raw.reference.name || 'Reference image'), image: image.slice(0, image.size, String(raw.reference.type || '')) };
   }
-  const { format: _f, version: _v, ...rest } = raw;
+  const { format: _f, version: _v, flags, ...rest } = raw;
   void _f; void _v;
-  return { ...rest, drawings, reference } as Project;
+  return { ...rest, drawings, reference, flags: Object.fromEntries(Object.entries(flags ?? {}).map(([i, message]) =>
+    [i, typeof message === 'string' ? updateFillFlag(message) : undefined])) } as Project;
 }
 
 export function isTieDownJson(text: string): boolean {

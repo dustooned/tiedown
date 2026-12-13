@@ -1,12 +1,13 @@
 import './style.css';
-import type { Project } from './core/project';
-import { readAutosave, writeAutosave, type Autosaved } from './io/autosave';
+import { totalFrames, type Project } from './core/project';
 import { download } from './io/exportpng';
 import { inspect, picturesToProject, type Found } from './io/importer';
+import { listLibrary, readLibraryProject, removeLibraryProject, writeLibraryProject, type LibraryProject } from './io/library';
 import { openProject, saveProject } from './io/projectfile';
 import { layerToProject, type TwoDopeFile } from './io/twodope';
 import { exportTwoDope } from './io/twodope-export';
 import { listZip } from './io/zipread';
+import { composeFrame, makeCanvas } from './render/render';
 import { sampleProject } from './sample';
 import { App } from './ui/app';
 import { ask, busy } from './ui/dialog';
@@ -19,11 +20,13 @@ import { Workspace } from './ui/workspace';
 const root = document.getElementById('app')!;
 const app = new App();
 let prefs = loadPrefs();
-let saved: Autosaved | null = null;
+let active: { id: string; saved?: number; revision: number; origin?: LibraryProject['origin'] } | null = null;
+let saveQueue = Promise.resolve();
+let changingProject = false;
 let sourceArchive: TwoDopeFile | null = null;
 let exportingToTwoDope = false;
 
-const picker = h('input', { type: 'file', multiple: true, hidden: true, accept: '.2dope,.tiedown,.zip,image/png,image/jpeg,image/webp,.mp4,.mov,.gif,.psd' }) as HTMLInputElement;
+const picker = h('input', { type: 'file', multiple: true, hidden: true, 'aria-label': 'Open a project or shot', accept: '.2dope,.tiedown,.zip,image/png,image/jpeg,image/webp,.mp4,.mov,.gif,.psd' });
 picker.addEventListener('change', () => { const f = [...(picker.files ?? [])]; picker.value = ''; if (f.length) void openFiles(f); });
 document.body.append(picker);
 const sourcePicker = h('input', { type: 'file', hidden: true, accept: '.2dope,.zip', 'aria-label': 'Original 2Dope file' });
@@ -38,63 +41,110 @@ const host = {
   get prefs() { return prefs; },
   setPrefs(p: Partial<Prefs>) { prefs = { ...prefs, ...p }; savePrefs(prefs); ws.renderAll(); },
   open: () => picker.click(),
-  sample: () => { load(sampleProject()); app.setMode('fill'); toast('Sample loaded. Pick a swatch and click inside the face.', 4500); },
+  sample: () => void projectAction(async () => {
+    const w = busy('Opening sample');
+    try {
+      if (await load(sampleProject())) {
+        app.setMode('fill');
+        toast('Sample loaded. Pick a swatch and click inside the face.', 4500);
+      }
+    } finally { w.close(); }
+  }),
   save: () => void save(),
   sendToTwoDope: () => void sendToTwoDope(),
-  home: () => void showHome(),
+  home: () => void projectAction(async () => {
+    app.stop();
+    const w = active && active.revision !== app.revision ? busy('Saving project') : null;
+    try { if (await preserveCurrent()) await showHome(); } finally { w?.close(); }
+  }),
   tour: () => showTour({ onSample: app.project ? undefined : host.sample }),
   manual: () => window.open('./manual.html', '_blank', 'noopener'),
 };
 const ws = new Workspace(app, host);
 
-function load(p: Project): void {
+async function load(p: Project, entry?: LibraryProject, archive?: Blob): Promise<boolean> {
+  if (!await preserveCurrent()) return false;
+  active = entry ? { id: entry.id, saved: entry.saved, revision: entry.preview ? 0 : -1, origin: entry.origin } :
+    { id: crypto.randomUUID(), revision: -1, origin: archive ? 'tiedown' : p.source.kind };
   app.load(p);
   app.mode = 'open';
   root.replaceChildren(ws.el);
   ws.reset();
   document.title = `${p.name} · TieDown`;
+  if (!entry?.preview) {
+    try { await checkpoint(archive); } catch (e) { toast(`Could not add to Projects. ${(e as Error).message} You can still export a copy.`, 6500); }
+  }
+  return true;
 }
 
 async function showHome(): Promise<void> {
-  app.stop();
-  if (app.project && app.dirty) await autosave();
-  saved = await readAutosave();
+  let projects: LibraryProject[] = [], libraryUnavailable = false;
+  try { projects = await listLibrary(); } catch { libraryUnavailable = true; }
   root.replaceChildren(homeScreen({
     open: host.open, sample: host.sample, manual: host.manual,
     tour: () => showTour({ onSample: host.sample }),
-    resume: () => void resume(),
-  }, saved));
+    openProject: (id) => void projectAction(() => openFromLibrary(id)),
+    exportProject: (id) => void projectAction(async () => {
+      const { entry, blob } = await readLibraryProject(id);
+      download(blob, projectFilename(entry.name));
+      toast('Project copy downloaded.');
+    }),
+    removeProject: (entry) => void projectAction(() => removeFromLibrary(entry)),
+  }, projects, libraryUnavailable));
   document.title = 'TieDown';
 }
 
-async function resume(): Promise<void> {
-  if (!saved) return;
-  const b = busy('Opening');
-  try {
-    const z = await listZip(saved.blob);
-    const p = await openProject(z.entries);
-    await z.close();
-    load(p);
-  } catch (e) { toast(`Could not open the autosave: ${(e as Error).message}`); } finally { b.close(); }
+async function projectAction(action: () => Promise<void>): Promise<void> {
+  if (changingProject) return;
+  changingProject = true;
+  try { await action(); }
+  catch (e) { toast((e as Error).message, 5000); }
+  finally { changingProject = false; }
 }
 
-async function openFiles(files: File[]): Promise<void> {
-  let found: Found;
-  try { found = await inspect(files); } catch (e) { toast((e as Error).message, 5000); return; }
-  await handle(found);
+async function openFromLibrary(id: string): Promise<void> {
+  const w = busy('Opening project');
+  try {
+    const { entry, blob } = await readLibraryProject(id);
+    const z = await listZip(blob);
+    try { await load(await openProject(z.entries), entry, blob); } finally { await z.close(); }
+  } finally { w.close(); }
+}
+
+async function removeFromLibrary(entry: LibraryProject): Promise<void> {
+  const remove = await ask('Remove project?', `Remove “${entry.name}” from this browser? Downloaded project files are kept.`,
+    [{ label: 'Cancel', value: false, primary: true }, { label: 'Remove', value: true }], false);
+  if (!remove) return;
+  await removeLibraryProject(entry);
+  if (active?.id === entry.id) {
+    active = null;
+    app.project = null;
+    app.dirty = false;
+    sourceArchive = null;
+  }
+  await showHome();
+  toast('Project removed.');
+}
+
+function openFiles(files: File[]): Promise<void> {
+  return projectAction(async () => handle(await inspect(files)));
 }
 
 async function handle(found: Found): Promise<void> {
   const b = () => busy('Opening');
   if (found.kind === 'unsupported') { await ask('Can’t open that yet', found.message, [{ label: 'OK', value: 0, primary: true }], 0); return; }
-  if (found.kind === 'tiedown') { const w = b(); try { load(await found.open()); } catch (e) { toast((e as Error).message); } finally { w.close(); } return; }
+  if (found.kind === 'tiedown') {
+    const w = b();
+    try { await load(await found.open(), undefined, found.archive); } finally { w.close(); }
+    return;
+  }
   if (found.kind === 'nested') {
     const pick = await ask('Which file?', 'This ZIP holds more than one project. Pick one to open.',
       found.choices.map((c, i) => ({ label: c.name, value: i, primary: i === 0 })), -1);
     if (pick < 0) return;
     const c = found.choices[pick]!;
     const blob = await c.blob();
-    await openFiles([new File([blob], c.name)]);
+    await handle(await inspect([new File([blob], c.name)]));
     return;
   }
   if (found.kind === '2dope') {
@@ -112,8 +162,7 @@ async function handle(found: Found): Promise<void> {
     const w = busy('Reading drawings');
     try {
       const project = await layerToProject(found.file, id, found.name, w.set);
-      sourceArchive = found.file;
-      load(project);
+      if (await load(project)) sourceArchive = found.file;
     } catch (e) { toast((e as Error).message, 5000); } finally { w.close(); }
     return;
   }
@@ -127,7 +176,7 @@ async function handle(found: Found): Promise<void> {
     if (!go) return;
   }
   const w = busy('Reading pictures');
-  try { load(await picturesToProject(found, app.device.maxSide, w.set)); } catch (e) { toast((e as Error).message, 6000); } finally { w.close(); }
+  try { await load(await picturesToProject(found, app.device.maxSide, w.set)); } catch (e) { toast((e as Error).message, 6000); } finally { w.close(); }
 }
 
 async function sendToTwoDope(original?: File): Promise<void> {
@@ -163,24 +212,68 @@ async function sendToTwoDope(original?: File): Promise<void> {
 async function save(): Promise<void> {
   const p = app.project;
   if (!p) return;
+  const revision = app.revision;
   const w = busy('Saving');
   try {
     const blob = await saveProject(p);
-    download(blob, `${p.name.replace(/[^\w-]+/g, '_') || 'shot'}.tiedown`);
-    await writeAutosave(p.name, blob).catch(() => undefined);
-    app.dirty = false;
-    ws.renderAll();
+    if (app.project !== p || app.revision !== revision) throw new Error('The project changed during export. Try saving again.');
+    download(blob, projectFilename(p.name));
+    await checkpoint(blob).catch(() => undefined);
+    if (app.project === p && app.revision === revision) {
+      app.dirty = false;
+      ws.renderAll();
+    }
     toast('Saved. Keep the .tiedown file next to your original.');
   } catch (e) { toast(`Save failed: ${(e as Error).message}`); } finally { w.close(); }
 }
 
-async function autosave(): Promise<void> {
-  const p = app.project;
-  if (!p || !app.dirty) return;
-  try { await writeAutosave(p.name, await saveProject(p)); } catch { /* storage full or private mode: the manual Save still works */ }
+function projectFilename(name: string): string {
+  return `${name.replace(/[^\w-]+/g, '_') || 'shot'}.tiedown`;
 }
-setInterval(() => void autosave(), 60_000);
-window.addEventListener('beforeunload', (e) => { if (app.dirty) e.preventDefault(); });
+
+function projectPreview(p: Project): string | undefined {
+  if (!p.exposures[0]) return undefined;
+  const painted = p.exposures.findIndex((e) => p.drawings[e.drawing]?.paint.some(Boolean));
+  const canvas = makeCanvas(360, 204), x = canvas.getContext('2d')!;
+  const frame = composeFrame(p, Math.max(painted, 0), { color: true, line: true, lights: true });
+  const scale = Math.min(canvas.width / frame.width, canvas.height / frame.height);
+  const w = frame.width * scale, h = frame.height * scale;
+  x.fillStyle = '#e8ded6'; x.fillRect(0, 0, canvas.width, canvas.height);
+  x.drawImage(frame, (canvas.width - w) / 2, (canvas.height - h) / 2, w, h);
+  return canvas.toDataURL('image/webp', .8);
+}
+
+function checkpoint(archive?: Blob): Promise<void> {
+  const p = app.project, current = active, requestedRevision = app.revision;
+  if (!p || !current || current.revision === requestedRevision) return Promise.resolve();
+  const job = saveQueue.then(async () => {
+    if (active !== current || current.revision === app.revision) return;
+    const revision = app.revision;
+    const blob = archive && revision === requestedRevision ? archive : await saveProject(p);
+    // Only commit an archive that represents one revision of this project.
+    if (active !== current || app.revision !== revision) return;
+    const preview = projectPreview(p);
+    const saved = await writeLibraryProject({ id: current.id, name: p.name, frames: totalFrames(p), origin: current.origin, preview }, blob, current.saved);
+    current.revision = revision;
+    current.saved = saved.saved;
+  });
+  saveQueue = job.catch(() => undefined);
+  return job;
+}
+
+async function preserveCurrent(): Promise<boolean> {
+  try {
+    while (active && active.revision !== app.revision) await checkpoint();
+    return true;
+  } catch (e) {
+    if (!app.dirty) return true;
+    toast(`Could not save to Projects. ${(e as Error).message} Export a project copy before leaving.`, 6500);
+    return false;
+  }
+}
+
+setInterval(() => { void checkpoint().catch(() => undefined); }, 60_000);
+window.addEventListener('beforeunload', (e) => { if (app.dirty && active?.revision !== app.revision) e.preventDefault(); });
 
 // drop files anywhere
 window.addEventListener('dragover', (e) => { if (e.dataTransfer?.types.includes('Files')) { e.preventDefault(); document.body.classList.add('dropping'); } });
@@ -190,6 +283,7 @@ window.addEventListener('drop', (e) => {
   const files = [...(e.dataTransfer?.files ?? [])];
   if (!files.length) return;
   e.preventDefault();
+  if (document.querySelector('.backdrop')) return;
   void openFiles(files);
 });
 

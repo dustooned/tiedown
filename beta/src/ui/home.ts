@@ -1,42 +1,69 @@
-/** The first screen: big illustrated cards for the four ways in, and the five steps at a glance. */
-import type { Autosaved } from '../io/autosave';
-import { art, type ArtName } from './art';
+/** The local project browser and routes into the sample, tour and manual. */
+import type { LibraryProject } from '../io/library';
+import { samplePoster } from '../sample';
 import { h } from './dom';
-import { icon } from './icons';
+import { icon, type IconName } from './icons';
 
-export interface HomeActions { open(): void; sample(): void; tour(): void; manual(): void; resume(): void }
+export interface HomeActions {
+  open(): void;
+  sample(): void;
+  tour(): void;
+  manual(): void;
+  openProject(id: string): void;
+  exportProject(id: string): void;
+  removeProject(entry: LibraryProject): void;
+}
 
-const card = (kind: ArtName, title: string, text: string, fn: () => void, extra = '') =>
-  h('button', { type: 'button', class: `card ${extra}`, onclick: fn }, art(kind), h('span', { class: 'card-text' }, h('h3', {}, title), h('small', {}, text)));
+const ORIGINS = { tiedown: '.tiedown', '2dope': '.2dope', images: 'Pictures', sample: 'Sample' };
+let poster: string | undefined;
 
-export function homeScreen(a: HomeActions, saved: Autosaved | null): HTMLElement {
-  const steps: [ArtName, string, string][] = [
-    ['openStep', '1 Open', 'Your 2Dope file or picture sequence'],
-    ['fillStep', '2 Fill', 'Flat colour, right under the line'],
-    ['checkStep', '3 Check', 'Find leaks, flicker and misses'],
-    ['lightStep', '4 Light', 'Lit side, shadow, then rim'],
-    ['sendStep', '5 Send', 'Every layer as its own pictures'],
-  ];
+function projectCard(a: HomeActions, project: LibraryProject): HTMLElement {
+  const origin = project.origin && ORIGINS[project.origin];
+  const frames = project.frames && `${project.frames} ${project.frames === 1 ? 'frame' : 'frames'}`;
+  const detail = [origin, frames, `Saved ${ago(project.saved)}`].filter(Boolean).join(' · ');
+  const label = origin ? `${project.name} (${origin})` : project.name;
+  return h('li', { class: 'project-card' },
+    h('button', { type: 'button', class: 'project-open', 'aria-label': `Open ${label}`, onclick: () => a.openProject(project.id) },
+      h('span', { class: 'project-preview' }, project.preview ? h('img', { src: project.preview, alt: '', loading: 'lazy' }) : icon('zip')),
+      h('span', { class: 'project-caption' }, h('strong', {}, project.name), h('small', {}, detail))),
+    h('div', { class: 'project-actions' },
+      h('button', { type: 'button', class: 'btn ghost', 'aria-label': `Export ${label}`, onclick: () => a.exportProject(project.id) }, icon('save'), 'Export .tiedown'),
+      h('button', { type: 'button', class: 'icon-btn', 'aria-label': `Remove ${label}`, title: 'Remove from this browser', onclick: () => a.removeProject(project) }, icon('trash'))));
+}
+
+function link(symbol: IconName, title: string, action: () => void): HTMLElement {
+  return h('button', { type: 'button', class: 'home-link', onclick: action }, icon(symbol), h('span', {}, title), icon('next'));
+}
+
+export function homeScreen(a: HomeActions, projects: LibraryProject[], libraryUnavailable: boolean): HTMLElement {
+  poster ??= samplePoster();
   return h('div', { class: 'home' },
     h('header', { class: 'home-top' },
-      h('div', { class: 'brand' }, h('span', { class: 'logo', 'aria-hidden': 'true' }, icon('fill')), h('b', {}, 'TieDown'), h('span', { class: 'beta' }, 'beta')),
+      h('div', { class: 'brand' }, h('span', { class: 'logo', 'aria-hidden': 'true' }, icon('fill')), h('b', {}, 'TieDown')),
       h('div', { class: 'home-actions' },
         h('button', { type: 'button', class: 'btn ghost', onclick: a.manual }, icon('book'), 'Manual'),
-        h('button', { type: 'button', class: 'btn primary', onclick: a.open }, icon('plus'), 'Open a shot'))),
+        h('button', { type: 'button', class: 'btn primary', onclick: a.open }, icon('open'), 'Import project'))),
     h('main', { class: 'home-main' },
-      h('section', { class: 'hero' },
-        h('h1', {}, 'Colour and light for your finished animation.'),
-        h('p', {}, 'Bring in the line art you drew in 2Dope or any app. TieDown fills it, helps you check it, lights it, and hands every layer back. It never changes your lines.')),
-      h('div', { class: 'cards' },
-        saved ? card('empty', `Carry on with ${saved.name}`, `Autosaved ${ago(saved.saved)}`, a.resume, 'resume') : null,
-        card('open', 'Open a shot', '.2dope, PNG or JPG pictures, or a ZIP of them. You can also drop files anywhere.', a.open),
-        card('sample', 'Try the sample', 'A short head turn, ready to fill and light.', a.sample),
-        card('tour', 'Take the tour', 'Two minutes, six cards: the whole idea.', a.tour),
-        card('manual', 'Read the manual', 'Every tool, with pictures and keyboard keys.', a.manual)),
-      h('section', { class: 'steps' },
-        h('h2', {}, 'Five steps, always in this order'),
-        h('ol', { class: 'step-row' }, ...steps.map(([k, t, s]) => h('li', {}, art(k, 'step-art'), h('b', {}, t), h('small', {}, s))))),
-      h('footer', { class: 'home-foot' }, h('small', {}, 'Your files stay on this computer. Nothing is uploaded.'))));
+      h('section', { class: 'home-projects', 'aria-labelledby': 'projects-heading' },
+        h('header', { class: 'home-heading' },
+          h('h1', { id: 'projects-heading' }, 'Projects'),
+          h('p', {}, 'Colour and light your finished animation.')),
+        projects.length ? h('ul', { class: 'project-list' }, ...projects.map((p) => projectCard(a, p))) :
+          h('div', { class: 'home-empty' }, icon('open'),
+            h('h2', {}, libraryUnavailable ? 'Project storage is unavailable' : 'Open your first shot'),
+            h('p', {}, libraryUnavailable ? 'You can still open shots and export project copies.' :
+              'Drop a .tiedown, .2dope, picture sequence or ZIP here.'),
+            h('button', { type: 'button', class: 'btn', onclick: a.open }, 'Browse files')),
+        h('footer', { class: 'home-foot' }, 'Projects are saved in this browser. Export a copy to back up or move a shot.')),
+      h('aside', { class: 'home-learn', 'aria-labelledby': 'learn-heading' },
+        h('h2', { id: 'learn-heading' }, 'Get started'),
+        h('button', { type: 'button', class: 'card home-sample', onclick: a.sample },
+          h('img', { src: poster, alt: '', width: 480, height: 270 }),
+          h('span', { class: 'sample-info' }, icon('play'), h('span', {}, h('strong', {}, 'Try the sample'), h('small', {}, 'A head turn to fill and light')))),
+        h('div', { class: 'home-links' },
+          link('open', 'Open a shot', a.open),
+          link('tour', 'Take the tour', a.tour),
+          link('book', 'Read the manual', a.manual)))));
 }
 
 function ago(t: number): string {

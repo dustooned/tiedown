@@ -42,6 +42,7 @@ The manual opens from the app (book button) or at `/manual.html`.
 - **Open**: `.2dope` (choose the line-art layer; timing, colour and transparency come across), PNG/JPG/WebP
   sequences and ZIPs of them, `.tiedown` projects. Repeated pictures become holds, white
   backgrounds are lifted off, and missing frame numbers are reported.
+- **Projects**: open or export editable `.tiedown` copies from the home screen. Each project is autosaved separately in this browser.
 - **Fill**: click or drag fill that slides under the line (no pale edge), gap closing, lasso,
   hard brush and eraser, swatches as named parts, gradients, and color sampling from Reference.
   **Repeat fills on later drawings** preserves hand edits, erasures, and approved drawings.

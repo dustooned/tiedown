@@ -264,6 +264,8 @@ If time runs short, drop step 7, then step 6. If the core itself looks at risk, 
 
 **PNG export reuse:** Send encodes each selected layer once per exposure and writes a numbered PNG for every frame of the hold. On the same 72-frame shot, Chrome encoded 15 PNGs instead of 360. All 360 output PNGs matched the earlier export byte for byte, with the same filenames and order. A range starting midway through a hold also matched with layers disabled, and two exposures using the same drawing produced different shade when their shape keys differed.
 
+**Curve and fade prototype:** tap for a sharp point or drag while placing a point to draw a curve. The editor keeps the shape edge solid and shows a dotted guide for the approximate fade before clipping. A blue handle controls the shape's softness. Curve handles can be edited at keys, and the light renderer uses the curved outline in preview and export. Projects with curved keys use version 8. The existing polygonal student shot still produced all 360 byte-identical PNGs.
+
 ## Classroom pilot
 
 1. Run a short shot through **Open → Fill → Check → Light → Send** on a lab PC and a physical iPad. Watch a student correct a flagged drawing, key a shadow through a head turn, and open the result back in 2Dope. Compare the result with the export preview.

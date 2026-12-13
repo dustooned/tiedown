@@ -1,4 +1,5 @@
-import { placedPoints, type Project, type ShadowSuggestion, type Shape } from './project';
+import { type Project, type ShadowSuggestion, type Shape } from './project';
+import { pathBounds, posedLightPath, type Point } from './lightpath';
 
 /** Exclusive right and bottom edges. */
 type Bounds = [left: number, top: number, right: number, bottom: number];
@@ -52,7 +53,7 @@ export function shadowSuggestionApplies(p: Project, s: ShadowSuggestion, shape: 
 export function warpShadows(p: Project, shape: Shape, from: number): ShadowSuggestion[] {
   const source = p.exposures[from];
   if (!source || !p.approved[source.drawing] || !canCarryShadow(shape, from)) return [];
-  const points = placedPoints(shape, from);
+  const path = posedLightPath(shape, from), { points } = path;
   if (points.length < 3) return [];
   const cx = points.reduce((sum, pt) => sum + pt[0], 0) / points.length;
   const cy = points.reduce((sum, pt) => sum + pt[1], 0) / points.length;
@@ -61,8 +62,8 @@ export function warpShadows(p: Project, shape: Shape, from: number): ShadowSugge
   if (!sourceRegion) return [];
   const [left, top, right, bottom] = sourceRegion.bounds, w = right - left, h = bottom - top;
   const x = (left + right - 1) / 2, y = (top + bottom - 1) / 2;
-  if (Math.max(...points.map(([px]) => px)) < left || Math.min(...points.map(([px]) => px)) >= right ||
-    Math.max(...points.map(([, py]) => py)) < top || Math.min(...points.map(([, py]) => py)) >= bottom) return [];
+  const [minX, minY, maxX, maxY] = pathBounds(path);
+  if (maxX < left || minX >= right || maxY < top || minY >= bottom) return [];
 
   const accepted = new Set(p.shadowSuggestions?.filter((s) =>
     s.accepted && shadowSuggestionApplies(p, s, shape)).map((s) => s.at));
@@ -80,7 +81,8 @@ export function warpShadows(p: Project, shape: Shape, from: number): ShadowSugge
     if (sx < .5 || sy < .5 || sx > 2 || sy > 2 ||
       Math.abs((l + r - 1) / 2 - x) > w || Math.abs((t + b - 1) / 2 - y) > h) continue;
     results.push({ shape: shape.id, part, from, at, anchor,
-      points: points.map(([px, py]) => [l + (px - left) * sx, t + (py - top) * sy]) });
+      points: points.map(([px, py]) => [l + (px - left) * sx, t + (py - top) * sy]),
+      ...(path.tangents ? { tangents: path.tangents.map(([dx, dy]): Point => [dx * sx, dy * sy]) } : {}) });
   }
   return results;
 }

@@ -29,6 +29,8 @@ export interface Drawing {
   paint: Uint8Array;
   /** Packed marks for hand edits and Repeat Fills, including erasures. */
   paintOwners?: Uint8Array;
+  /** Swatch IDs brushed onto the existing ink on this drawing, with 0 for no override. */
+  ink?: Uint8Array;
   /** Original 2Dope paint. Keep the PNG bytes for saves and lossless export. */
   sourceFill?: { image: ImageData; png: Blob };
   /** Bumped on every paint change (caches key on it). */
@@ -62,6 +64,8 @@ export interface Key {
   dy: number;
   scale: number;
   corners?: readonly (readonly [number, number])[];
+  /** Outgoing Bézier handles in shape pixels. The incoming handle mirrors each vector. */
+  tangents?: readonly (readonly [number, number])[];
 }
 
 export interface DirectionalEdge {
@@ -111,6 +115,7 @@ export interface ShadowSuggestion {
   at: number;
   anchor: number;
   points: [number, number][];
+  tangents?: readonly (readonly [number, number])[];
   accepted?: true;
 }
 
@@ -130,6 +135,8 @@ export interface Project {
   lights: Light[];
   shapes: Shape[];
   shadowSuggestions?: ShadowSuggestion[];
+  /** Shot-wide ink colours linked to flat swatches. Part 0 is the default for all ink. */
+  inkColors?: Record<number, string>;
   /** An independent viewing and color-sampling image, excluded from artwork exports. */
   reference?: ReferenceImage;
   /** Fills made on each drawing, by drawing index. */
@@ -228,6 +235,13 @@ export function placeAt(keys: readonly Key[], at: number): Key {
           return [lerp(start?.[0] ?? 0, end?.[0] ?? 0), lerp(start?.[1] ?? 0, end?.[1] ?? 0)];
         });
       }
+      const handles = Math.max(a.tangents?.length ?? 0, b.tangents?.length ?? 0);
+      if (handles) {
+        pose.tangents = Array.from({ length: handles }, (_, index): readonly [number, number] => {
+          const start = a.tangents?.[index], end = b.tangents?.[index];
+          return [lerp(start?.[0] ?? 0, end?.[0] ?? 0), lerp(start?.[1] ?? 0, end?.[1] ?? 0)];
+        });
+      }
       return pose;
     }
   }
@@ -252,8 +266,7 @@ export function moveCorner(shape: Shape, pose: Key, corner: number, dx: number, 
 }
 
 /** Deform the outline, then move and scale it around the base shape's centre. */
-export function placedPoints(shape: Shape, at: number): [number, number][] {
-  const k = placeAt(shape.keys, at);
+export function placedPoints(shape: Shape, at: number, k = placeAt(shape.keys, at)): [number, number][] {
   let cx = 0, cy = 0;
   for (const [x, y] of shape.pts) { cx += x; cy += y; }
   cx /= shape.pts.length || 1; cy /= shape.pts.length || 1;

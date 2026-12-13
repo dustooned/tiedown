@@ -3,10 +3,11 @@
  * timeline. Screen styles (Minimal, Simple, Studio, Classic) change only what is shown, never what
  * TieDown can do.
  */
-import { moveCorner, placedPoints, setKey, type Key, type LightId, type Project, type Shape } from '../core/project';
+import { fadeOutline, outlinePoints, pathBounds, posedLightPath, setTangent, traceLightPath, type LightPath, type Point } from '../core/lightpath';
+import { moveCorner, setKey, supportsDirectionalEdge, type DirectionalEdge, type Gradient, type Key, type LightId, type Project, type Shape } from '../core/project';
 import { nearestInk } from '../core/snap';
 import { composeFrame, lineOf, makeCanvas, partView } from '../render/render';
-import { MODE_TOOLS, type App, type Mode, type Tool } from './app';
+import { MODE_TOOLS, type App, type Mode, type PixelFinding, type Tool } from './app';
 import { h, toast } from './dom';
 import { icon, type IconName } from './icons';
 import { renderPanel, type PanelHost } from './panels';
@@ -28,6 +29,7 @@ const TOOL_INFO: Record<Tool, { label: string; icon: IconName; key: string }> = 
   brush: { label: 'Brush', icon: 'brush', key: 'B' },
   eraser: { label: 'Eraser', icon: 'eraser', key: 'E' },
   picker: { label: 'Pick', icon: 'picker', key: 'I' },
+  ink: { label: 'Ink brush', icon: 'pen', key: 'K' },
   edit: { label: 'Move', icon: 'edit', key: 'V' },
   corners: { label: 'Corners', icon: 'corners', key: 'Q' },
   pen: { label: 'Points', icon: 'pen', key: 'P' },
@@ -45,9 +47,12 @@ interface ShapeDrag {
   shape: Shape;
   pose: Key;
   start: [number, number];
-  corner: { index: number; point: [number, number] } | null;
+  handle: ShapeHandle | null;
   preview?: Shape;
 }
+type ShapeHandle = { kind: 'point' | 'tangent'; index: number; point: Point; side?: number } |
+  { kind: 'fade'; edge?: DirectionalEdge } | { kind: 'gradient'; center: Point };
+type ShapeChange = { pose: Key; label: string } | { softness: number } | { edge: DirectionalEdge } | { gradient: Gradient };
 
 export interface WorkspaceHost extends PanelHost { home(): void; tour(): void; manual(): void }
 
@@ -68,7 +73,10 @@ export class Workspace {
   private fitted = false;
   private drag: { kind: string; pts: [number, number][]; x0: number; y0: number; sx: number; sy: number } | null = null;
   private shapeDrag: ShapeDrag | null = null;
+  private selectedPoint: { shape: number; index: number } | null = null;
   private pen: [number, number][] = [];
+  private penTangents: Point[] = [];
+  private penHandle: { pointer: number; index: number; start: Point } | null = null;
   private penLight: LightId | null = null;
   private readonly pointLimit = h('select', { 'aria-label': 'Point limit', onchange: () => this.updatePoints() },
     ...POINT_LIMITS.map((n) => h('option', { value: n, selected: n === 8 }, String(n))));
@@ -99,7 +107,7 @@ export class Workspace {
       }
       const drag = this.shapeDrag;
       if (drag && (what === 'all' || what === 'panel' || app.mode !== 'light' || app.playing || app.ei !== drag.pose.at ||
-        app.selected !== drag.shape || app.tool !== (drag.corner === null ? 'edit' : 'corners'))) this.cancelShapeDrag();
+        app.selected !== drag.shape || app.tool !== (drag.handle === null ? 'edit' : 'corners'))) this.cancelShapeDrag();
       if (what === 'frame' || (this.penLight !== null && (app.mode !== 'light' || app.tool !== 'pen' || app.lightId !== this.penLight))) {
         this.clearPoints();
       }
@@ -119,6 +127,7 @@ export class Workspace {
   reset(): void {
     this.setReferenceVisible(false);
     this.fitted = false;
+    this.selectedPoint = null;
     this.clearPoints();
     this.renderAll();
     requestAnimationFrame(() => this.fit());
@@ -225,13 +234,29 @@ export class Workspace {
     const scroll = this.panel.scrollTop;
     const open = [...this.panel.querySelectorAll('details')].map((d) => d.open);
     const app = this.app;
-    const controls = app.mode === 'light' && app.tool === 'pen' && !app.light.covers ? this.pointControls : null;
-    this.panel.replaceChildren(renderPanel(app, this.host, controls));
+    const controls = app.mode !== 'light' || app.light.covers ? null : app.tool === 'pen' ? this.pointControls :
+      app.tool === 'corners' && app.selected ? this.curveControls(app.selected) : null;
+    this.panel.replaceChildren(renderPanel(app, this.host, controls, (finding) => this.locatePixel(finding)));
     this.panel.querySelectorAll('details').forEach((d, i) => { if (open[i]) d.open = true; });
     this.panel.scrollTop = scroll;
   }
 
   // ---- canvas
+
+  private locatePixel(finding: PixelFinding): void {
+    const spot = finding.spots[0];
+    if (!spot) return;
+    this.app.stop();
+    this.app.setFrame(finding.frame);
+    this.app.view.partView = false;
+    if (finding.kind !== 'paint') this.app.view.unlit = false;
+    const stage = this.stage.getBoundingClientRect();
+    this.zoom = Math.min(Math.max(3, this.zoom), .8 * Math.min(stage.width / spot.width, stage.height / spot.height));
+    this.ox = stage.width / 2 - (spot.x + spot.width / 2) * this.zoom;
+    this.oy = stage.height / 2 - (spot.y + spot.height / 2) * this.zoom;
+    this.app.emit('canvas');
+    this.app.emit('panel');
+  }
 
   fit(): void {
     const p = this.app.project;
@@ -296,26 +321,29 @@ export class Workspace {
 
   private overlay(x: CanvasRenderingContext2D, p: Project): void {
     const app = this.app;
+    if (app.mode === 'check' && !app.playing && !app.view.partView) this.drawPixelFindings(x);
     const snap = this.host.prefs.snapToLine && app.mode === 'light' ? this.snapPreview : null;
     const lw = 1.5 / this.zoom;
     x.lineWidth = lw;
-    if (app.mode === 'light') {
+    if (app.mode === 'light' && !app.playing) {
       for (const s of p.shapes.filter((q) => q.light === app.lightId)) {
-        const pts = placedPoints(s, app.ei);
-        x.beginPath(); pts.forEach(([a, b], i) => (i ? x.lineTo(a, b) : x.moveTo(a, b))); x.closePath();
-        x.setLineDash(s.remove ? [6 / this.zoom, 4 / this.zoom] : []);
-        x.strokeStyle = s.id === app.shape ? '#f2a541' : 'rgba(91,140,255,.85)';
-        x.lineWidth = (s.id === app.shape ? 2.5 : 1.5) / this.zoom;
+        const selected = s.id === app.shape, path = posedLightPath(s, app.ei);
+        if (!path.points.length) continue;
+        if (selected) this.drawLightGuides(x, s, path);
+        traceLightPath(x, path);
+        x.setLineDash([]);
+        x.strokeStyle = selected ? (s.remove ? '#ff9182' : '#f2a541') : 'rgba(140,175,255,.78)';
+        x.lineWidth = (selected ? 2 : 1.25) / this.zoom;
         x.stroke();
-        if (app.tool === 'corners' && s.id === app.shape) {
-          x.setLineDash([]);
-          x.lineWidth = 1.5 / this.zoom;
-          x.strokeStyle = '#26242d';
-          for (const [i, [a, b]] of pts.entries()) {
-            x.beginPath(); x.arc(a, b, 5 / this.zoom, 0, Math.PI * 2);
-            x.fillStyle = this.shapeDrag?.corner?.index === i ? '#fff2d2' : '#f2a541';
-            x.fill(); x.stroke();
+        if (app.tool === 'corners' && selected) {
+          const index = this.selectedPoint?.shape === s.id ? this.selectedPoint.index : -1;
+          const handles = this.tangentHandles(path, index), point = path.points[index];
+          if (handles && point) {
+            x.beginPath(); x.moveTo(...handles[0]); x.lineTo(...point); x.lineTo(...handles[1]);
+            x.strokeStyle = '#f2a541'; x.lineWidth = 1 / this.zoom; x.stroke();
+            handles.forEach((p) => this.drawHandle(x, p, '#ffdc96', 4));
           }
+          path.points.forEach((p, i) => this.drawHandle(x, p, i === index ? '#fff0c4' : '#f2a541', i === index ? 5.5 : 4.25));
         }
       }
       x.setLineDash([]);
@@ -330,14 +358,18 @@ export class Workspace {
     if (d?.kind === 'circle') { const [a, b] = d.pts[d.pts.length - 1]!; x.beginPath(); x.arc(d.x0, d.y0, Math.hypot(a - d.x0, b - d.y0), 0, Math.PI * 2); x.stroke(); }
     if (d?.kind === 'square') { const [a, b] = d.pts[d.pts.length - 1]!; x.strokeRect(d.x0, d.y0, a - d.x0, b - d.y0); }
     if (this.pen.length) {
-      x.beginPath(); this.pen.forEach(([a, b], i) => (i ? x.lineTo(a, b) : x.moveTo(a, b)));
+      const atLimit = this.pen.length === Number(this.pointLimit.value);
+      const path = { points: this.pen, tangents: this.penTangents };
+      traceLightPath(x, path, atLimit);
       const target = snap ?? this.hover;
-      if (target && this.pen.length < Number(this.pointLimit.value)) x.lineTo(target[0], target[1]);
+      if (target && !this.penHandle && !atLimit) x.lineTo(...target);
       x.stroke();
-      if (this.pen.length === Number(this.pointLimit.value)) {
-        const [ax, ay] = this.pen[0]!, [bx, by] = this.pen[this.pen.length - 1]!;
-        x.beginPath(); x.moveTo(bx, by); x.lineTo(ax, ay);
-        x.setLineDash([4 / this.zoom, 4 / this.zoom]); x.stroke(); x.setLineDash([]);
+      if (this.penHandle) {
+        const handles = this.tangentHandles(path, this.penHandle.index);
+        if (handles) {
+          x.beginPath(); x.moveTo(...handles[0]); x.lineTo(...handles[1]); x.stroke();
+          handles.forEach((p) => this.drawHandle(x, p, '#ffdc96', 4));
+        }
       }
       for (const [a, b] of this.pen) { x.fillStyle = '#f2a541'; x.fillRect(a - 3 / this.zoom, b - 3 / this.zoom, 6 / this.zoom, 6 / this.zoom); }
     }
@@ -346,9 +378,103 @@ export class Workspace {
       x.lineWidth = 4 / this.zoom; x.strokeStyle = '#26242d'; x.stroke();
       x.lineWidth = 2 / this.zoom; x.strokeStyle = '#68dfcf'; x.stroke();
     }
-    if (this.hover && (app.tool === 'brush' || app.tool === 'eraser') && (app.mode === 'fill' || app.mode === 'check')) {
+    if (this.hover && (app.tool === 'brush' || app.tool === 'eraser' || app.tool === 'ink') && (app.mode === 'fill' || app.mode === 'check')) {
       x.beginPath(); x.arc(this.hover[0], this.hover[1], app.brushSize / 2, 0, Math.PI * 2); x.strokeStyle = 'rgba(43,42,46,.6)'; x.lineWidth = lw; x.stroke();
     }
+  }
+
+  private drawPixelFindings(ctx: CanvasRenderingContext2D): void {
+    const app = this.app, zoom = this.zoom;
+    ctx.save();
+    for (const finding of app.pixelScan?.findings ?? []) {
+      if (finding.kind === 'paint' ? finding.drawing !== app.di : finding.exposure !== app.ei || app.view.unlit) continue;
+      for (const spot of finding.spots) {
+        const w = spot.width + 16 / zoom, h = spot.height + 16 / zoom;
+        const x = spot.x - 8 / zoom, y = spot.y - 8 / zoom;
+        ctx.strokeStyle = '#201524'; ctx.lineWidth = 4 / zoom; ctx.strokeRect(x, y, w, h);
+        ctx.strokeStyle = '#ffc962'; ctx.lineWidth = 2 / zoom; ctx.strokeRect(x, y, w, h);
+      }
+    }
+    ctx.restore();
+  }
+
+  private drawHandle(x: CanvasRenderingContext2D, p: Point, color: string, radius = 4.5): void {
+    x.beginPath(); x.arc(...p, radius / this.zoom, 0, Math.PI * 2);
+    x.fillStyle = color; x.fill();
+    x.strokeStyle = '#27232a'; x.lineWidth = 1.5 / this.zoom; x.stroke();
+  }
+
+  private fadeGuide(shape: Shape, path: LightPath) {
+    const outline = outlinePoints(path);
+    const edge = supportsDirectionalEdge(shape) && shape.directionalEdge?.on ? shape.directionalEdge : undefined;
+    const angle = (edge?.angle ?? 0) * Math.PI / 180;
+    const dx = Math.cos(angle) * (edge?.distance ?? 0), dy = Math.sin(angle) * (edge?.distance ?? 0);
+    const extent = 2 * (edge?.softness ?? shape.soft);
+    const outer = fadeOutline(outline, extent, dx, dy);
+    const east = outer.reduce((a, b) => b[0] > a[0] ? b : a);
+    const handle: Point = [east[0] + Math.max(0, 11 / this.zoom - extent), east[1]];
+    return { outer, handle, edge, visible: !!(extent || dx || dy) };
+  }
+
+  private gradientGuide(shape: Shape, path: LightPath) {
+    const [left, top, right, bottom] = pathBounds(path);
+    const center: Point = [(left + right) / 2, (top + bottom) / 2];
+    const radius = Math.max(1, Math.hypot(right - left, bottom - top) / 2);
+    const angle = (shape.gradient?.kind === 'linear' ? shape.gradient.angle : 0) * Math.PI / 180;
+    const dx = Math.cos(angle) * radius, dy = Math.sin(angle) * radius;
+    const start: Point = shape.gradient?.kind === 'radial' ? [center[0], center[1] - .3 * radius] : [center[0] - dx, center[1] - dy];
+    const end: Point = [center[0] + dx, center[1] + dy];
+    return { center, start, end };
+  }
+
+  private drawLightGuides(x: CanvasRenderingContext2D, shape: Shape, path: LightPath): void {
+    const editing = this.app.tool === 'corners';
+    const fade = this.fadeGuide(shape, path);
+    if (fade.visible) {
+      traceLightPath(x, { points: fade.outer });
+      x.lineCap = 'round';
+      x.setLineDash([0.1 / this.zoom, 5 / this.zoom]);
+      x.strokeStyle = '#252432'; x.lineWidth = 3.6 / this.zoom; x.stroke();
+      x.strokeStyle = '#b8ddff'; x.lineWidth = 1.8 / this.zoom; x.stroke();
+      x.setLineDash([]);
+      x.lineCap = 'butt';
+    }
+    if (editing) this.drawHandle(x, fade.handle, '#b8ddff');
+    if (editing && shape.gradient && !shape.remove) {
+      const { start, end } = this.gradientGuide(shape, path);
+      x.beginPath(); x.moveTo(...start); x.lineTo(...end);
+      x.lineWidth = 1 / this.zoom; x.strokeStyle = 'rgba(255,255,255,.8)'; x.stroke();
+      this.drawHandle(x, start, this.app.light.color, 3.5);
+      this.drawHandle(x, end, shape.gradient.color2, 4.5);
+    }
+  }
+
+  private tangentHandles(path: LightPath, index: number): [Point, Point] | null {
+    const p = path.points[index], t = path.tangents?.[index];
+    if (!p || !t || (!t[0] && !t[1])) return null;
+    return [[p[0] - t[0], p[1] - t[1]], [p[0] + t[0], p[1] + t[1]]];
+  }
+
+  private curveControls(shape: Shape): HTMLElement {
+    const index = this.selectedPoint?.shape === shape.id ? this.selectedPoint.index : -1;
+    const pose = this.app.placeNow(shape), handle = pose.tangents?.[index];
+    const smooth = !!(handle && (handle[0] || handle[1]));
+    return h('section', { class: 'pnl-sec', 'aria-label': 'Shape points' },
+      h('h3', {}, index < 0 ? 'Shape points' : `Point ${index + 1}`),
+      index < 0 ? h('p', { class: 'muted small' }, 'Select an outline point to edit its curve.') :
+        h('button', { type: 'button', class: 'btn', onclick: () => this.toggleTangent(shape, index) }, smooth ? 'Make sharp' : 'Make smooth'),
+      h('p', { class: 'muted small' }, 'Drag amber handles to bend the edge. Drag the blue handle to adjust the dotted fade.'));
+  }
+
+  private toggleTangent(shape: Shape, index: number): void {
+    const pose = this.app.placeNow(shape), path = posedLightPath(shape, pose.at);
+    if (this.tangentHandles(path, index)) {
+      this.app.commitShapePose(shape, setTangent(shape, pose, index, 0, 0), 'Make point sharp');
+      return;
+    }
+    const count = path.points.length;
+    const prev = path.points[(index + count - 1) % count]!, next = path.points[(index + 1) % count]!;
+    this.app.commitShapePose(shape, setTangent(shape, pose, index, (next[0] - prev[0]) / 6, (next[1] - prev[1]) / 6), 'Make point smooth');
   }
 
   private toDrawing(e: PointerEvent | WheelEvent): [number, number] {
@@ -372,10 +498,12 @@ export class Workspace {
     c.addEventListener('pointerup', (e) => this.up(e));
     c.addEventListener('pointercancel', (e) => {
       this.drag = null;
+      if (this.penHandle?.pointer === e.pointerId) this.penHandle = null;
       if (this.shapeDrag?.pointer === e.pointerId) this.cancelShapeDrag();
       this.schedule();
     });
     c.addEventListener('lostpointercapture', (e) => {
+      if (this.penHandle?.pointer === e.pointerId) this.penHandle = null;
       if (this.shapeDrag?.pointer === e.pointerId) this.cancelShapeDrag();
     });
     c.addEventListener('pointerleave', () => { this.hover = null; this.snapPreview = null; this.schedule(); });
@@ -400,21 +528,20 @@ export class Workspace {
     switch (app.tool) {
       case 'fill': if (!app.fillAt(x, y)) toast('That spot is on a line or outside the drawing.'); this.drag = { kind: 'fill', ...base }; break;
       case 'lasso': this.drag = { kind: 'lasso', ...base }; break;
-      case 'brush': case 'eraser': this.drag = { kind: 'brush', ...base }; break;
+      case 'brush': case 'eraser': case 'ink': this.drag = { kind: 'brush', ...base }; break;
       case 'picker': { const s = app.swatchAt(x, y); if (s) { app.swatch = s; app.emit('panel'); toast(`Picked ${app.project.swatches.find((q) => q.id === s)?.name}`); } else toast('No colour there yet.'); break; }
       case 'edit': case 'corners': {
         const selected = app.tool === 'corners' && app.selected?.light === app.lightId ? app.selected : null;
         const radius = (e.pointerType === 'touch' ? 20 : 12) / this.zoom;
-        const selectedPoints = selected ? placedPoints(selected, app.ei) : [];
-        const activeCorner = nearestCorner(selectedPoints, x, y, radius);
-        const s = activeCorner !== null ? selected : app.shapeAt(x, y);
+        let handle = selected && this.pickShapeHandle(selected, x, y, radius);
+        const s = handle ? selected : app.shapeAt(x, y);
+        if (!handle && s && app.tool === 'corners') handle = this.pickShapeHandle(s, x, y, radius);
         app.shape = s?.id ?? null;
+        if (s && handle?.kind === 'point') this.selectedPoint = { shape: s.id, index: handle.index };
+        else if (this.selectedPoint?.shape !== s?.id) this.selectedPoint = null;
         app.emit('panel'); app.emit('timeline'); app.emit('canvas');
-        const points = !s || app.tool !== 'corners' ? [] : s === selected ? selectedPoints : placedPoints(s, app.ei);
-        const index = activeCorner ?? nearestCorner(points, x, y, radius);
-        const corner = index === null ? null : { index, point: points[index]! };
-        if (s && (app.tool === 'edit' || corner !== null)) {
-          this.shapeDrag = { shape: s, pose: app.placeNow(s), pointer: e.pointerId, start: [x, y], corner };
+        if (s && (app.tool === 'edit' || handle)) {
+          this.shapeDrag = { shape: s, pose: app.placeNow(s), pointer: e.pointerId, start: [x, y], handle };
           this.canvas.style.cursor = 'grabbing';
         }
         break;
@@ -429,6 +556,8 @@ export class Workspace {
           if (!last || Math.hypot(last[0] - point[0], last[1] - point[1]) * this.zoom >= 2) {
             this.penLight = app.lightId;
             this.pen.push(point);
+            this.penTangents.push([0, 0]);
+            this.penHandle = { pointer: e.pointerId, index: this.pen.length - 1, start: [x, y] };
             this.updatePoints();
           }
         }
@@ -444,13 +573,27 @@ export class Workspace {
   private move(e: PointerEvent): void {
     const [x, y] = this.toDrawing(e);
     this.hover = [x, y];
+    if (this.penHandle?.pointer === e.pointerId) {
+      const { index, start: [px, py] } = this.penHandle;
+      const dx = x - px, dy = y - py;
+      const length = Math.hypot(dx, dy);
+      const scale = length * this.zoom >= 3 ? Math.min(1, 2000 / length) : 0;
+      this.penTangents[index] = [dx * scale, dy * scale];
+      this.snapPreview = null;
+      this.schedule();
+      return;
+    }
     const shapeDrag = this.shapeDrag;
     if (shapeDrag) {
       if (shapeDrag.pointer !== e.pointerId) return;
-      const pose = this.dragPose(shapeDrag, x, y, e.altKey);
-      if (pose) {
-        shapeDrag.preview = { ...shapeDrag.shape, keys: [...shapeDrag.shape.keys] };
-        setKey(shapeDrag.preview, pose);
+      const change = this.dragChange(shapeDrag, x, y, e.altKey);
+      if (change) {
+        const preview = { ...shapeDrag.shape, keys: [...shapeDrag.shape.keys] };
+        if ('pose' in change) setKey(preview, change.pose);
+        else if ('edge' in change) preview.directionalEdge = change.edge;
+        else if ('gradient' in change) preview.gradient = change.gradient;
+        else preview.soft = change.softness;
+        shapeDrag.preview = preview;
       } else shapeDrag.preview = undefined;
       this.needFrame = true;
       this.schedule();
@@ -462,7 +605,7 @@ export class Workspace {
       const placing = app.mode === 'light' && app.tool === 'pen' && !app.light.covers &&
         this.pen.length < Number(this.pointLimit.value);
       if (placing) this.snapPoint(x, y, e.altKey);
-      if (placing || this.pen.length || app.tool === 'brush' || app.tool === 'eraser') this.schedule();
+      if (placing || this.pen.length || app.tool === 'brush' || app.tool === 'eraser' || app.tool === 'ink') this.schedule();
       return;
     }
     if (d.kind === 'pan') { this.ox = d.x0 + e.clientX - d.sx; this.oy = d.y0 + e.clientY - d.sy; this.schedule(); return; }
@@ -474,12 +617,17 @@ export class Workspace {
   }
 
   private up(e: PointerEvent): void {
+    if (this.penHandle?.pointer === e.pointerId) { this.penHandle = null; this.schedule(); return; }
     const shapeDrag = this.shapeDrag;
     if (shapeDrag) {
       if (shapeDrag.pointer !== e.pointerId) return;
-      const pose = this.dragPose(shapeDrag, ...this.toDrawing(e), e.altKey);
+      const change = this.dragChange(shapeDrag, ...this.toDrawing(e), e.altKey);
       this.cancelShapeDrag();
-      if (pose) this.app.commitShapePose(shapeDrag.shape, pose, shapeDrag.corner === null ? 'Move shape' : 'Move corner');
+      if (!change) return;
+      if ('pose' in change) this.app.commitShapePose(shapeDrag.shape, change.pose, change.label);
+      else if ('edge' in change) { this.app.commitDirectionalEdge(shapeDrag.shape, change.edge); this.app.emit('panel'); }
+      else if ('gradient' in change) this.app.commitShapeGradient(shapeDrag.shape, change.gradient);
+      else this.app.commitSoftness(shapeDrag.shape, change.softness);
       return;
     }
     const d = this.drag, app = this.app;
@@ -488,7 +636,7 @@ export class Workspace {
     if (!d) return;
     const [x, y] = this.toDrawing(e);
     if (d.kind === 'lasso' && d.pts.length > 2) app.lassoFill(d.pts, e.altKey);
-    if (d.kind === 'brush') app.brush(d.pts, app.tool === 'eraser');
+    if (d.kind === 'brush') app.brush(d.pts, app.tool === 'eraser' || (app.tool === 'ink' && e.altKey), app.tool === 'ink');
     if (d.kind === 'circle') { const r = Math.hypot(x - d.x0, y - d.y0); if (r * this.zoom > 4) app.circleShape(d.x0, d.y0, r); }
     if (d.kind === 'square' && Math.abs(x - d.x0) * this.zoom > 4 && Math.abs(y - d.y0) * this.zoom > 4) app.squareShape(d.x0, d.y0, x, y);
     this.schedule();
@@ -502,17 +650,58 @@ export class Workspace {
     return this.snapPreview ?? [x, y];
   }
 
-  private dragPose(drag: ShapeDrag, x: number, y: number, bypassSnap: boolean): Key | null {
+  private pickShapeHandle(shape: Shape, x: number, y: number, radius: number): ShapeHandle | null {
+    const path = posedLightPath(shape, this.app.ei);
+    if (!path.points.length) return null;
+    const near = (p: Point) => Math.hypot(p[0] - x, p[1] - y);
+    const index = this.selectedPoint?.shape === shape.id ? this.selectedPoint.index : -1;
+    const handles = this.tangentHandles(path, index), center = path.points[index];
+    if (handles && center) {
+      const side = nearestCorner(handles, x, y, radius * .75);
+      if (side !== null && near(handles[side]!) < near(center)) {
+        return { kind: 'tangent', index, point: center, side: side ? 1 : -1 };
+      }
+    }
+    const anchor = nearestCorner(path.points, x, y, radius);
+    if (anchor !== null && near(path.points[anchor]!) <= radius * .55) return { kind: 'point', index: anchor, point: path.points[anchor]! };
+    const fade = this.fadeGuide(shape, path);
+    if (shape.gradient?.kind === 'linear' && !shape.remove) {
+      const guide = this.gradientGuide(shape, path);
+      if (near(guide.end) < Math.min(radius, near(fade.handle))) return { kind: 'gradient', center: guide.center };
+    }
+    if (near(fade.handle) < radius) return { kind: 'fade', edge: fade.edge };
+    return anchor === null ? null : { kind: 'point', index: anchor, point: path.points[anchor]! };
+  }
+
+  private dragChange(drag: ShapeDrag, x: number, y: number, bypassSnap: boolean): ShapeChange | null {
     const dx = x - drag.start[0], dy = y - drag.start[1];
     if (Math.hypot(dx, dy) * this.zoom < 2) {
       this.snapPreview = null;
       return null;
     }
-    if (!drag.corner) return { ...drag.pose, dx: drag.pose.dx + dx, dy: drag.pose.dy + dy };
-    const [cx, cy] = drag.corner.point;
+    const handle = drag.handle;
+    if (!handle) return { pose: { ...drag.pose, dx: drag.pose.dx + dx, dy: drag.pose.dy + dy }, label: 'Move shape' };
+    if (handle.kind === 'fade') {
+      const prior = handle.edge?.softness ?? drag.shape.soft;
+      const softness = Math.round(Math.max(0, Math.min(60, prior + dx / 2)));
+      if (softness === prior) return null;
+      return handle.edge ? { edge: { ...handle.edge, softness } } : { softness };
+    }
+    if (handle.kind === 'gradient') {
+      const gradient = drag.shape.gradient;
+      if (!gradient) return null;
+      const [cx, cy] = handle.center;
+      const angle = (Math.round(Math.atan2(y - cy, x - cx) * 180 / Math.PI) + 360) % 360;
+      return angle === gradient.angle ? null : { gradient: { ...gradient, angle } };
+    }
+    const [cx, cy] = handle.point;
+    if (handle.kind === 'tangent') {
+      const side = handle.side ?? 1;
+      return { pose: setTangent(drag.shape, drag.pose, handle.index, (x - cx) * side, (y - cy) * side), label: 'Adjust curve' };
+    }
     const [tx, ty] = this.snapPoint(cx + dx, cy + dy, bypassSnap);
     if (Math.hypot(tx - cx, ty - cy) < 1e-6) return null;
-    return moveCorner(drag.shape, drag.pose, drag.corner.index, tx - cx, ty - cy);
+    return { pose: moveCorner(drag.shape, drag.pose, handle.index, tx - cx, ty - cy), label: 'Move point' };
   }
 
   private cancelShapeDrag(): void {
@@ -525,13 +714,15 @@ export class Workspace {
 
   private finishPen(): void {
     if (this.pen.length < 3) return;
-    const points = this.pen;
+    const points = this.pen, tangents = this.penTangents;
     this.clearPoints();
-    this.app.addShape(points);
+    if (this.app.addShape(points, tangents)) this.app.setTool('corners');
   }
 
   private clearPoints(): void {
     this.pen = [];
+    this.penTangents = [];
+    this.penHandle = null;
     this.penLight = null;
     this.snapPreview = null;
     this.updatePoints();
@@ -539,13 +730,14 @@ export class Workspace {
 
   private undoPoint(): void {
     this.pen.pop();
+    this.penTangents.pop();
     if (!this.pen.length) this.penLight = null;
     this.updatePoints();
   }
 
   private updatePoints(): void {
     const count = this.pen.length, limit = Number(this.pointLimit.value);
-    this.pointCount.textContent = count === 0 ? 'Tap the canvas to place at least 3 points.'
+    this.pointCount.textContent = count === 0 ? 'Tap for a corner or drag a point to curve the edge.'
       : count === limit ? `${count} of ${limit} points. Ready to finish.` : `${count} of ${limit} points.`;
     this.finishPoints.disabled = count < 3;
     this.removePoint.disabled = count === 0;
@@ -596,7 +788,7 @@ export class Workspace {
   }
 }
 
-function nearestCorner(points: [number, number][], x: number, y: number, radius: number): number | null {
+function nearestCorner(points: readonly Point[], x: number, y: number, radius: number): number | null {
   let best: number | null = null;
   let distance = radius;
   for (const [i, [px, py]] of points.entries()) {

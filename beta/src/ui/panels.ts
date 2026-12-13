@@ -6,7 +6,7 @@ import { holdsLocked, supportsDirectionalEdge, swatchName, type DirectionalEdge,
 import { canCarryShadow, shadowSuggestionApplies } from '../core/shadow-transfer';
 import { exportPngLayers, download } from '../io/exportpng';
 import { checkPreview, compareShadow } from '../render/render';
-import type { App, Mode } from './app';
+import type { App, Mode, PixelFinding } from './app';
 import { art, type ArtName } from './art';
 import { ask, busy } from './dialog';
 import { h, toast } from './dom';
@@ -25,7 +25,7 @@ export interface PanelHost {
 export const HINTS: Record<Mode, { art: ArtName; title: string; text: string }> = {
   open: { art: 'openStep', title: 'Your lines stay yours', text: 'TieDown puts colour and light under and over your line art. It never redraws, cleans or moves a line.' },
   fill: { art: 'fillStep', title: 'Fill right up under the line', text: 'Click inside a shape. The colour slides a little under the line, so no white edge is left between line and colour.' },
-  check: { art: 'checkStep', title: 'Play it, then look closer', text: 'Play the shot and watch for flicker. Gold flags mark drawings where a part changed size a lot or went missing.' },
+  check: { art: 'checkStep', title: 'Play it, then look closer', text: 'Scan for small spots, then play the shot to check for flicker.' },
   light: { art: 'lightStep', title: 'Light first, shadow second', text: 'Choose a light, pick the part it falls on, then draw where it lands. It stays inside that part, even across the line.' },
   send: { art: 'sendStep', title: 'Every layer on its own', text: 'Line, colour and each light come out as separate picture sequences with matching numbers, ready for your editor.' },
 };
@@ -49,13 +49,18 @@ function toggle(label: string, on: boolean, fn: (v: boolean) => void, help?: str
   return h('label', { class: 'toggle', title: help ?? null }, box, h('span', {}, label));
 }
 
-export function renderPanel(app: App, host: PanelHost, pointControls: HTMLElement | null = null): HTMLElement {
+function brushSizeControl(app: App): HTMLElement | null {
+  return app.tool === 'brush' || app.tool === 'eraser' || app.tool === 'ink' ?
+    slider('Brush size', app.brushSize, 1, 80, (v) => { app.brushSize = v; }, ' px') : null;
+}
+
+export function renderPanel(app: App, host: PanelHost, pointControls: HTMLElement | null, locatePixel: (finding: PixelFinding) => void): HTMLElement {
   const p = app.project!;
   const body = h('div', { class: 'pnl-body' });
   switch (app.mode) {
     case 'open': body.append(...openPanel(app, host)); break;
     case 'fill': body.append(...fillPanel(app)); break;
-    case 'check': body.append(...checkPanel(app)); break;
+    case 'check': body.append(...checkPanel(app, locatePixel)); break;
     case 'light': body.append(...lightPanel(app, host, pointControls)); break;
     case 'send': body.append(...sendPanel(app, host)); break;
   }
@@ -130,6 +135,7 @@ function fillPanel(app: App): Node[] {
   return [
     section('Swatches', list, h('div', { class: 'row' }, btn('New swatch', () => app.addSwatch('#9fd4c9'), 'plus')),
       h('p', { class: 'muted small' }, 'Change a swatch and every drawing that uses it changes too. Swatches are also the parts that light can stay inside.')),
+    inkControls(app),
     section('Next drawings',
       h('p', { class: 'muted' }, seeds ? `${seeds} fill${seeds > 1 ? 's' : ''} on this drawing can be repeated on the drawings after it.` : 'Fill this drawing first, then repeat it on the rest.'),
       btn('Repeat fills on later drawings', () => {
@@ -139,7 +145,7 @@ function fillPanel(app: App): Node[] {
       }, 'wand', 'btn primary wide'),
       h('p', { class: 'muted small' }, 'Repeat keeps hand edits, erasures, and approved drawings.')),
     section('Tools',
-      app.tool === 'brush' || app.tool === 'eraser' ? slider('Brush size', app.brushSize, 2, 80, (v) => { app.brushSize = v; }, ' px') : null,
+      brushSizeControl(app),
       h('ul', { class: 'keys' },
         h('li', {}, h('kbd', {}, 'F'), ' Fill: click a shape, or drag across several'),
         h('li', {}, h('kbd', {}, 'L'), ' Lasso: draw round an area. Hold Alt to clear'),
@@ -153,6 +159,22 @@ function fillPanel(app: App): Node[] {
   ];
 }
 
+function inkControls(app: App): HTMLElement {
+  const p = app.project!, part = app.inkPart, color = p.inkColors?.[part];
+  const target = h('select', { 'aria-label': 'Ink target', onchange: (e: Event) => {
+    app.inkPart = Number((e.target as HTMLSelectElement).value);
+    app.emit('panel');
+  } }, h('option', { value: 0, selected: part === 0 }, 'All lines'), ...p.swatches.map((s) =>
+    h('option', { value: s.id, selected: part === s.id }, `${s.name}${p.inkColors?.[s.id] ? ' · Custom ink' : ''}`)));
+  const pick = h('input', { type: 'color', value: color ?? '#47333f', 'aria-label': 'Shot ink colour' });
+  pick.addEventListener('change', () => app.setInkColor(part, pick.value));
+  return section('Ink colour', h('label', { class: 'field' }, h('span', {}, 'Ink target'), target),
+    toggle('Colour this ink across the shot', !!color, (on) => app.setInkColor(part, on ? pick.value : undefined)),
+    color ? h('label', { class: 'field' }, h('span', {}, 'Shot ink colour'), pick) : null,
+    app.tool === 'ink' ? h('p', { class: 'muted small' }, 'Brush the lines with the selected swatch. Hold Alt to remove a brush mark.') :
+      btn('Ink brush', () => app.setTool('ink'), 'pen'));
+}
+
 function shade(hex: string): string {
   const n = parseInt(hex.slice(1), 16);
   const f = (v: number) => Math.round(v * 0.62).toString(16).padStart(2, '0');
@@ -161,7 +183,7 @@ function shade(hex: string): string {
 
 // ---- Check
 
-function checkPanel(app: App): Node[] {
+function checkPanel(app: App, locatePixel: (finding: PixelFinding) => void): Node[] {
   const p = app.project!;
   const flagged = app.flagged(), empty = app.emptyDrawings();
   const di = app.di;
@@ -169,8 +191,10 @@ function checkPanel(app: App): Node[] {
   const list = h('ol', { class: 'flags' }, ...flagged.map((d) => h('li', {},
     h('button', { type: 'button', class: `flag-row${d === di ? ' on' : ''}`, onclick: () => app.gotoDrawing(d) }, icon('flag', 'mini'), h('b', {}, `Drawing ${d + 1}`), h('span', {}, p.flags[d]!)))));
   return [
+    pixelCheck(app, locatePixel),
     section('This drawing',
-      p.flags[di] ? h('p', { class: 'note' }, icon('flag', 'mini'), p.flags[di]!) : h('p', { class: 'muted' }, p.approved[di] ? 'Approved. Repeating fills will leave it alone.' : 'No problems found.'),
+      brushSizeControl(app),
+      p.flags[di] ? h('p', { class: 'note' }, icon('flag', 'mini'), p.flags[di]!) : h('p', { class: 'muted' }, p.approved[di] ? 'Approved. Repeating fills will leave it alone.' : 'Ready for review.'),
       h('div', { class: 'row' },
         p.approved[di] ? btn('Unapprove', () => app.approve(di, false), 'close') : btn('Looks right', () => { app.approve(di); app.nextFlag(); }, 'ok', 'btn primary'),
         btn('Next flag', () => { if (!app.nextFlag()) toast('No flags left.'); }, 'next'),
@@ -194,6 +218,25 @@ function checkPanel(app: App): Node[] {
       app.view.partView ? partSelect(app) : null,
       toggle('Onion skin: see the drawing before', app.view.onion, (v) => { app.view.onion = v; app.emit('canvas'); }, 'Shortcut O')),
   ];
+}
+
+function pixelCheck(app: App, locate: (finding: PixelFinding) => void): HTMLElement {
+  const scan = app.pixelScan;
+  return section('Shot checks', btn('Scan shot', async () => {
+    const progress = busy('Checking paint and lighting');
+    try { await app.scanPixels(progress.set); }
+    catch { toast('Could not scan this shot.'); }
+    finally { progress.close(); }
+  }, 'check'), scan ? h('p', { class: 'muted small', role: 'status' },
+    `${scan.drawings} drawing${scan.drawings === 1 ? '' : 's'} scanned. ${scan.findings.length ? 'Select a result to inspect it.' : 'No issues flagged.'}`) : null,
+  scan?.findings.length ? h('ol', { class: 'flags' }, ...scan.findings.map((finding) => {
+    const here = finding.kind === 'paint' ? finding.drawing === app.di : finding.exposure === app.ei;
+    const label = finding.kind === 'paint' ? `${finding.count} possible paint speck${finding.count === 1 ? '' : 's'}` :
+      finding.kind === 'light' ? `${finding.count} pixel${finding.count === 1 ? '' : 's'} with excess light coverage` :
+      `Possible ${finding.shadow ? 'shadow' : 'lighting'} ${finding.kind} on ${swatchName(app.project!, finding.part!)}${finding.kind === 'jump' ? ` from frame ${finding.frame - 1}` : ''}`;
+    return h('li', {}, h('button', { type: 'button', class: `flag-row${here ? ' on' : ''}`, onclick: () => locate(finding) },
+      icon('flag', 'mini'), h('b', {}, `Frame ${finding.frame}`), h('span', {}, label)));
+  })) : null);
 }
 
 function shadowCheck(app: App): Node[] {
@@ -335,9 +378,9 @@ function lightPanel(app: App, host: PanelHost, pointControls: HTMLElement | null
           h('button', { type: 'button', class: app.newRemove ? 'on' : '', 'aria-pressed': String(app.newRemove), onclick: () => { app.newRemove = true; app.emit('panel'); } }, icon('minus', 'mini'), 'Cut away')),
         h('ul', { class: 'keys' },
           h('li', {}, h('kbd', {}, 'C'), ' Circle and ', h('kbd', {}, 'R'), ' Square: drag to draw'),
-          h('li', {}, h('kbd', {}, 'P'), ' Points: tap corners, then Finish'),
+          h('li', {}, h('kbd', {}, 'P'), ' Tap for corners, drag for curves, then Finish'),
           h('li', {}, h('kbd', {}, 'V'), ' Move: drag the whole shape'),
-          h('li', {}, h('kbd', {}, 'Q'), ' Corners: select a shape, then drag a corner')))),
+          h('li', {}, h('kbd', {}, 'Q'), ' Edit points, curve handles and fade')))),
     s ? section(`Shape ${s.id}`,
       shapeEdgeControls(app, s),
       s.remove ? null : shapeGradientControls(app, s, l.color),
@@ -367,7 +410,7 @@ function sendPanel(app: App, host: PanelHost): Node[] {
   const to = h('input', { type: 'number', min: 1, max: frames, value: p.range[1], 'aria-label': 'Last frame' }) as HTMLInputElement;
   const setRange = () => {
     const a = Math.max(1, Math.min(frames, Number(from.value) || 1)), b = Math.max(a, Math.min(frames, Number(to.value) || frames));
-    p.range = [a, b]; app.emit('timeline');
+    app.setRange(a, b);
   };
   from.addEventListener('change', setRange); to.addEventListener('change', setRange);
   return [
@@ -376,7 +419,7 @@ function sendPanel(app: App, host: PanelHost): Node[] {
       toggle('Colour', c.color, (v) => { c.color = v; }),
       ...p.lights.filter((l) => l.on).map((l) => toggle(l.name, c.lights[l.id] !== false, (v) => { c.lights[l.id] = v; })),
       toggle('Combined picture too', c.combined, (v) => { c.combined = v; })),
-    section('Frames', h('div', { class: 'row range' }, h('label', {}, 'From ', from), h('label', {}, 'to ', to), btn('All', () => { p.range = [1, frames]; app.emit('all'); }))),
+    section('Frames', h('div', { class: 'row range' }, h('label', {}, 'From ', from), h('label', {}, 'to ', to), btn('All', () => { app.setRange(1, frames); app.emit('panel'); }))),
     section('Export',
       btn('PNG layers (ZIP)', async () => {
         const b = busy('Making pictures');

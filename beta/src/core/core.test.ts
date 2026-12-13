@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { groupSequences, holds, missingNumbers, naturalCompare } from './sequence';
-import { areas, comparePartAreas, sizeChange } from './check';
+import { areas, comparePartAreas, sizeChange, updateFillFlag } from './check';
 import { exposureAt, exposureStarts, moveCorner, newProject, placeAt, placedPoints, setKey, type Shape } from './project';
 import { detectDevice } from './device';
 import { History } from './history';
+import { fadeOutline, outlinePoints, posedLightPath, setTangent } from './lightpath';
 
 describe('sequences', () => {
   it('sorts by the number in the name', () => {
@@ -27,13 +28,14 @@ describe('sequences', () => {
 describe('check', () => {
   it('flags big size changes and missing parts', () => {
     expect(sizeChange('Skin', 1000, 1100)).toBeNull();
-    expect(sizeChange('Skin', 1000, 1600)).toBe('Skin grew by 60%');
-    expect(sizeChange('Hair', 1000, 0)).toBe('Hair was not found here');
+    expect(sizeChange('Skin', 1000, 1600)).toBe('Fill coverage for Skin is 60% higher than on the reference drawing');
+    expect(sizeChange('Hair', 1000, 0)).toBe('No paint found for Hair on this drawing');
+    expect(updateFillFlag('Eyes shrank by 50%')).toBe('Fill coverage for Eyes is 50% lower than on the reference drawing');
   });
   it('compares paint part by part', () => {
     const a = new Uint8Array(1000).fill(1), b = new Uint8Array(1000).fill(1);
     b.fill(0, 0, 600);
-    expect(comparePartAreas(areas(a), areas(b), () => 'Skin')).toEqual({ swatch: 1, reason: 'Skin shrank by 60%' });
+    expect(comparePartAreas(areas(a), areas(b), () => 'Skin')).toEqual({ swatch: 1, reason: 'Fill coverage for Skin is 60% lower than on the reference drawing' });
   });
 });
 
@@ -78,6 +80,24 @@ describe('timing and keys', () => {
     setKey(s, moveCorner(s, placeAt(s.keys, 0), 2, 6, -4));
     expect(placedPoints(s, 0)).toEqual([before[0], before[1], [24, 15], before[3]]);
     expect(s.pts[2]).toEqual([10, 10]);
+  });
+  it('interpolates curve handles from a sharp key while keeping the anchors fixed', () => {
+    const s: Shape = {
+      id: 1, light: 'shadow', part: 0, pts: [[0, 0], [40, 0], [40, 40], [0, 40]],
+      soft: 0, strength: 100, remove: false, keys: [{ at: 0, dx: 0, dy: 0, scale: 2 }],
+    };
+    setKey(s, setTangent(s, placeAt(s.keys, 2), 0, 12, -20));
+    expect(outlinePoints(posedLightPath(s, 0))).toEqual(placedPoints(s, 0));
+    expect(posedLightPath(s, 1).tangents?.[0]).toEqual([6, -10]);
+    const path = posedLightPath(s, 2);
+    expect(path.points).toEqual(placedPoints(s, 0));
+    expect(path.tangents?.[0]).toEqual([12, -20]);
+    expect(outlinePoints(path).some(([, y]) => y < -20)).toBe(true);
+  });
+  it('puts the fade guide outside the solid outline and respects the directional offset', () => {
+    const points = [[0, 0], [10, 0], [10, 10], [0, 10]] as const;
+    expect(fadeOutline(points, 2, 5, 0)).toEqual([[3, -2], [17, -2], [17, 12], [3, 12]]);
+    expect(fadeOutline([...points].reverse(), 2, 5, 0)).toEqual([[3, 12], [17, 12], [17, -2], [3, -2]]);
   });
 });
 

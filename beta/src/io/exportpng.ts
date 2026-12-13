@@ -4,7 +4,7 @@
  */
 import { BlobWriter, BlobReader, TextReader, ZipWriter } from '@zip.js/zip.js';
 import { exposureAt, type Project } from '../core/project';
-import { colorLayer, composeFrame, lightLayer, lineOf, makeCanvas } from '../render/render';
+import { colorLayer, composeFrame, inkLayer, lightLayer, makeCanvas } from '../render/render';
 
 export interface ExportChoice { line: boolean; color: boolean; lights: Record<string, boolean>; combined: boolean }
 
@@ -40,7 +40,7 @@ export async function exportPngLayers(p: Project, choice: ExportChoice, onProgre
     if (ei !== renderedExposure) {
       pictures = [];
       const e = p.exposures[ei]!;
-      if (line) pictures.push({ path: `line/${safe}_line`, png: await blob(lineOf(p.drawings[e.drawing]!)) });
+      if (line) pictures.push({ path: `line/${safe}_line`, png: await blob(inkLayer(p, e.drawing)) });
       if (color) pictures.push({ path: `color/${safe}_color`, png: await blob(colorLayer(p, e.drawing)) });
       for (const l of lights) {
         const layer = lightLayer(p, ei, l) ?? makeCanvas(p.width, p.height);

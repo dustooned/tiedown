@@ -9,10 +9,19 @@ export const SIZE_TOLERANCE = 0.35;
 /** A reason to look, or null when the change is small. */
 export function sizeChange(name: string, before: number, after: number, tolerance = SIZE_TOLERANCE): string | null {
   if (before <= 0) return null;
-  if (after <= 0) return `${name} was not found here`;
+  if (after <= 0) return `No paint found for ${name} on this drawing`;
   const change = (after - before) / before;
   if (Math.abs(change) <= tolerance) return null;
-  return `${name} ${change > 0 ? 'grew' : 'shrank'} by ${Math.round(Math.abs(change) * 100)}%`;
+  return `Fill coverage for ${name} is ${Math.round(Math.abs(change) * 100)}% ${change > 0 ? 'higher' : 'lower'} than on the reference drawing`;
+}
+
+/** Early saves described the change as if the artwork itself had resized. */
+export function updateFillFlag(message: string): string {
+  const size = /^(.+) (grew|shrank) by (\d+)%$/.exec(message);
+  if (size) return `Fill coverage for ${size[1]} is ${size[3]}% ${size[2] === 'grew' ? 'higher' : 'lower'} than on the reference drawing`;
+  return message.replace(/^(.+) was not found here$/, 'No paint found for $1 on this drawing')
+    .replace(/^(.+) may have leaked to the edge of the drawing$/, '$1 fill may have reached the canvas edge')
+    .replace(/^(.+) had no open area here$/, 'No open area for the $1 fill');
 }
 
 /** Pixels per swatch in a paint buffer. */

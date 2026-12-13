@@ -11,7 +11,7 @@ import { readTwoDope, type TwoDopeFile } from './twodope';
 import { entryBlob, entryBytes, listZip, shownName, startsAsZip } from './zipread';
 
 export type Found =
-  | { kind: 'tiedown'; open: () => Promise<Project> }
+  | { kind: 'tiedown'; archive: Blob; open: () => Promise<Project> }
   | { kind: '2dope'; name: string; file: TwoDopeFile }
   | { kind: 'pictures'; name: string; items: { name: string; blob: () => Promise<Blob> }[]; missing: number[]; others: number }
   | { kind: 'nested'; name: string; choices: { name: string; blob: () => Promise<Blob> }[] }
@@ -46,7 +46,11 @@ async function inspectZip(blob: Blob, name: string): Promise<Found> {
   if (names.includes('project.json')) {
     const pj = z.entries.find((e) => shownName(e) === 'project.json')!;
     const text = new TextDecoder().decode(await entryBytes(pj));
-    if (text.includes('"format":"tiedown"')) return { kind: 'tiedown', open: () => openProject(z.entries) };
+    if (text.includes('"format":"tiedown"')) {
+      return { kind: 'tiedown', archive: blob, open: async () => {
+        try { return await openProject(z.entries); } finally { await z.close(); }
+      } };
+    }
     return { kind: '2dope', name, file: await readTwoDope(z.entries, z.skipped === 0) };
   }
   const nested = z.entries.filter((e) => /\.(2dope|tiedown)$/i.test(shownName(e)));

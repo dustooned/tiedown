@@ -56,12 +56,12 @@ export function repeatDrawing(
   for (const seed of seeds) {
     const found = bestFill(map, previous, seed);
     if (!found) {
-      issue ??= { swatch: seed.swatch, reason: `${name(seed.swatch)} was not found here` };
+      issue ??= { swatch: seed.swatch, reason: `No paint found for ${name(seed.swatch)} on this drawing` };
       continue;
     }
     const { region } = found;
     if (region.count > seed.area * 1.7 && (region.x0 === 0 || region.y0 === 0 || region.x1 === w - 1 || region.y1 === h - 1)) {
-      issue ??= { swatch: seed.swatch, reason: `${name(seed.swatch)} may have leaked to the edge of the drawing` };
+      issue ??= { swatch: seed.swatch, reason: `${name(seed.swatch)} fill may have reached the canvas edge` };
       continue;
     }
     let nearest = Infinity;
@@ -81,7 +81,7 @@ export function repeatDrawing(
       }
     }
     if (placed) next.push(placed);
-    else issue ??= { swatch: seed.swatch, reason: `${name(seed.swatch)} had no open area here` };
+    else issue ??= { swatch: seed.swatch, reason: `No open area for the ${name(seed.swatch)} fill` };
   }
   return { paint, owners, seeds: next, issue };
 }
