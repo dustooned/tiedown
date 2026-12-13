@@ -16,32 +16,46 @@ export async function exportPngLayers(p: Project, choice: ExportChoice, onProgre
   const zip = new ZipWriter(new BlobWriter('application/zip'));
   const [a, b] = p.range;
   const safe = p.name.replace(/[^\w-]+/g, '_') || 'shot';
-  const lights = p.lights.filter((l) => l.on && choice.lights[l.id] !== false);
+  const { line, color, combined } = choice;
+  const only = Object.fromEntries(p.lights.map((l) => [l.id, choice.lights[l.id] !== false]));
+  const lights = p.lights.filter((l) => l.on && only[l.id]);
   const stack: string[] = [];
-  if (choice.color) stack.push('color (Normal)');
+  if (color) stack.push('color (Normal)');
   for (const l of lights) stack.push(`${folder(l.name)} (${BLEND_NAME[l.blend] ?? l.blend}, ${l.strength}% opacity, clipped to color)`);
-  if (choice.line) stack.push('line (Normal, on top)');
+  if (line) stack.push('line (Normal, on top)');
   const note = [
     `TieDown export: ${p.name}`, `${p.width}×${p.height}, ${p.fps} fps, frames ${a} to ${b}.`, '',
     'Stack these folders bottom to top:', ...stack.map((s, i) => `${i + 1}. ${s}`), '',
     'Each light is already cut to its part. Use the blend mode and opacity listed above.',
-    choice.combined ? 'The "combined" folder holds the finished picture.' : '',
+    combined ? 'The "combined" folder holds the finished picture.' : '',
   ].join('\n');
   await zip.add(`${safe}/README.txt`, new TextReader(note));
   const total = b - a + 1;
+  let renderedExposure = -1;
+  let pictures: { path: string; png: Blob }[] = [];
   for (let f = a; f <= b; f++) {
     onProgress?.(f - a, total);
-    const ei = exposureAt(p, f), e = p.exposures[ei]!;
-    const n = String(f).padStart(4, '0');
-    if (choice.line) await zip.add(`${safe}/line/${safe}_line_${n}.png`, new BlobReader(await blob(lineOf(p.drawings[e.drawing]!))));
-    if (choice.color) await zip.add(`${safe}/color/${safe}_color_${n}.png`, new BlobReader(await blob(colorLayer(p, e.drawing))));
-    for (const l of lights) {
-      const layer = lightLayer(p, ei, l) ?? makeCanvas(p.width, p.height);
-      await zip.add(`${safe}/${folder(l.name)}/${safe}_${folder(l.name)}_${n}.png`, new BlobReader(await blob(layer)));
+    const ei = exposureAt(p, f);
+    // Holds reuse the encoded images. New exposures can have different light keys on the same drawing.
+    if (ei !== renderedExposure) {
+      pictures = [];
+      const e = p.exposures[ei]!;
+      if (line) pictures.push({ path: `line/${safe}_line`, png: await blob(lineOf(p.drawings[e.drawing]!)) });
+      if (color) pictures.push({ path: `color/${safe}_color`, png: await blob(colorLayer(p, e.drawing)) });
+      for (const l of lights) {
+        const layer = lightLayer(p, ei, l) ?? makeCanvas(p.width, p.height);
+        const name = folder(l.name);
+        pictures.push({ path: `${name}/${safe}_${name}`, png: await blob(layer) });
+      }
+      if (combined) {
+        const frame = composeFrame(p, ei, { color, line, lights: true, only });
+        pictures.push({ path: `combined/${safe}`, png: await blob(frame) });
+      }
+      renderedExposure = ei;
     }
-    if (choice.combined) {
-      const c = composeFrame(p, ei, { color: choice.color, line: choice.line, lights: true, only: Object.fromEntries(p.lights.map((l) => [l.id, choice.lights[l.id] !== false])) });
-      await zip.add(`${safe}/combined/${safe}_${n}.png`, new BlobReader(await blob(c)));
+    const n = String(f).padStart(4, '0');
+    for (const { path, png } of pictures) {
+      await zip.add(`${safe}/${path}_${n}.png`, new BlobReader(png));
     }
   }
   return zip.close();

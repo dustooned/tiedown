@@ -262,6 +262,8 @@ If time runs short, drop step 7, then step 6. If the core itself looks at risk, 
 
 **Held-frame reuse:** desktop Chrome recomposed the artwork three times across the 72-frame shot in both Light and Check, down from 72 times. Scrubbing all 72 frames produced the same counts. TieDown reused the composed canvas during the 11-, 13-, and 48-frame holds. A gradient edit on frame 7 refreshed the artwork and the next frame reused it. After the edit, nine matching PNG captures from playback and paused scrubbing matched the export pixel for pixel, including both sides of each drawing change. With the original gradient settings, all 360 exported PNGs were byte-identical before and after the workspace change.
 
+**PNG export reuse:** Send encodes each selected layer once per exposure and writes a numbered PNG for every frame of the hold. On the same 72-frame shot, Chrome encoded 15 PNGs instead of 360. All 360 output PNGs matched the earlier export byte for byte, with the same filenames and order. A range starting midway through a hold also matched with layers disabled, and two exposures using the same drawing produced different shade when their shape keys differed.
+
 ## Classroom pilot
 
 1. Run a short shot through **Open → Fill → Check → Light → Send** on a lab PC and a physical iPad. Watch a student correct a flagged drawing, key a shadow through a head turn, and open the result back in 2Dope. Compare the result with the export preview.
