@@ -10,29 +10,43 @@ import { icon } from './icons';
 
 export class Timeline {
   readonly el = h('section', { class: 'timeline', 'aria-label': 'Timeline' });
+  private readonly playButton = this.button('play', 'Play (Space)', () => this.app.play());
+  private readonly frameNumber = h('b');
+  private readonly frameTotal = document.createTextNode('');
+  private readonly drawingInfo = h('span', { class: 'tl-sub' });
+  private readonly controls: HTMLElement;
+  private readonly scroll = h('div', { class: 'tl-scroll' });
   private unit = 18;
 
-  constructor(private readonly app: App, private readonly classic: () => boolean) {}
+  constructor(private readonly app: App, private readonly classic: () => boolean) {
+    this.controls = h('div', { class: 'tl-controls' },
+      this.button('first', 'First frame', () => { if (app.project) app.setFrame(app.project.range[0]); }),
+      this.button('prev', 'Previous drawing ( , )', () => app.stepDrawing(-1)),
+      this.playButton,
+      this.button('next', 'Next drawing ( . )', () => app.stepDrawing(1)),
+      h('span', { class: 'tl-count', 'aria-live': 'off' }, this.frameNumber, this.frameTotal),
+      this.drawingInfo);
+  }
 
   render(): void {
     const app = this.app, p = app.project;
-    this.el.replaceChildren();
-    if (!p) return;
+    if (!p) { this.el.replaceChildren(); return; }
+    // A pointer press or keyboard focus on Pause can span several playback ticks.
+    if (!this.controls.parentElement) this.el.append(this.controls, this.scroll);
     const starts = exposureStarts(p);
     const frames = app.frames;
     const width = Math.max(320, (this.el.parentElement?.clientWidth ?? 900) - 260);
     this.unit = Math.max(6, Math.min(28, Math.floor(width / Math.max(1, frames))));
 
-    const btn = (name: Parameters<typeof icon>[0], label: string, fn: () => void, pressed?: boolean) =>
-      h('button', { type: 'button', class: 'icon-btn', title: label, 'aria-label': label, 'aria-pressed': pressed === undefined ? null : String(pressed), onclick: fn }, icon(name));
-    const controls = h('div', { class: 'tl-controls' },
-      btn('first', 'First frame', () => app.setFrame(p.range[0])),
-      btn('prev', 'Previous drawing ( , )', () => app.stepDrawing(-1)),
-      btn(app.playing ? 'pause' : 'play', app.playing ? 'Pause (Space)' : 'Play (Space)', () => app.play()),
-      btn('next', 'Next drawing ( . )', () => app.stepDrawing(1)),
-      h('span', { class: 'tl-count', 'aria-live': 'off' }, h('b', {}, String(app.frame)), ` / ${frames}`),
-      h('span', { class: 'tl-sub' }, `drawing ${app.ei + 1} of ${p.exposures.length} · ${p.fps} fps`),
-    );
+    const playLabel = app.playing ? 'Pause (Space)' : 'Play (Space)';
+    if (this.playButton.title !== playLabel) {
+      this.playButton.title = playLabel;
+      this.playButton.setAttribute('aria-label', playLabel);
+      this.playButton.replaceChildren(icon(app.playing ? 'pause' : 'play'));
+    }
+    this.frameNumber.textContent = String(app.frame);
+    this.frameTotal.data = ` / ${frames}`;
+    this.drawingInfo.textContent = `drawing ${app.ei + 1} of ${p.exposures.length} · ${p.fps} fps`;
 
     const rows = h('div', { class: 'tl-rows' });
     const cells = h('div', { class: 'tl-row tl-drawings', role: 'list', 'aria-label': 'Drawings' });
@@ -88,7 +102,11 @@ export class Timeline {
     const head = h('div', { class: 'tl-playhead', style: `left:calc(var(--tl-label) + ${(app.frame - 1) * this.unit + this.unit / 2}px)` });
     const range = h('div', { class: 'tl-range', style: `left:calc(var(--tl-label) + ${(p.range[0] - 1) * this.unit}px);width:${(p.range[1] - p.range[0] + 1) * this.unit}px` });
     const track = h('div', { class: 'tl-track' }, range, rows, head);
-    this.el.append(controls, h('div', { class: 'tl-scroll' }, track));
+    this.scroll.replaceChildren(track);
+  }
+
+  private button(name: Parameters<typeof icon>[0], label: string, fn: () => void): HTMLButtonElement {
+    return h('button', { type: 'button', class: 'icon-btn', title: label, 'aria-label': label, onclick: fn }, icon(name));
   }
 
   private label(text: string) { return h('div', { class: 'tl-label' }, text); }
