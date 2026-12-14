@@ -17,6 +17,7 @@ function shot() {
   p.range = [1, 5];
   const app = new App();
   app.load(p);
+  app.fillInside = false;
   app.setFillOptions({ gap: 0 });
   return { app, p, ink };
 }

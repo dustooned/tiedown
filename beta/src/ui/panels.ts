@@ -41,8 +41,26 @@ export const HINTS: Record<Mode, { art: ArtName; title: string; text: string }> 
   send: { art: 'sendStep', title: 'Every layer on its own', text: 'Line, colour and each light come out as separate picture sequences with matching numbers, ready for your editor.' },
 };
 
-const section = (title: string, ...kids: (Node | null | false)[]) => h('section', { class: 'pnl-sec' }, h('h3', {}, title), ...kids);
-const fold = (title: string, ...kids: (Node | null | false)[]) => h('details', { class: 'pnl-fold' }, h('summary', {}, title), ...kids);
+/** A small icon beside each panel heading so students can find a section at a glance. */
+const SECTION_ICONS: Record<string, IconName> = {
+  'This shot': 'frames', 'Timing': 'clock', 'Start over': 'restart', 'Swatches': 'palette', 'Line colour': 'pen',
+  'Next drawings': 'wand', 'Tools': 'tools', 'This drawing': 'image', 'Ways to look': 'eye', 'Shot checks': 'list',
+  'Lights': 'light', 'Compare': 'compare', 'Behind the drawing': 'scene', 'Send preview': 'eye', 'Layers to export': 'layers',
+  'Frames': 'frames', 'Export': 'send', '2Dope': 'open', 'Share TieDown': 'link',
+  'Customize workspace': 'customize', 'Edit matte': 'matte', 'Light appearance': 'sparkle', 'Light texture': 'gradient',
+  'More export formats': 'more', 'More fill settings': 'customize', 'More lights': 'light', 'Move during this hold': 'track',
+  'Scene background': 'scene', 'Shadow tones and fill': 'shadow', 'Shape clipping and links': 'part', 'This drawing only': 'image',
+};
+const heading = (title: string) => {
+  const name = SECTION_ICONS[title];
+  return name ? [icon(name, 'icon sec-icon'), h('span', {}, title)] : [title];
+};
+const section = (title: string, ...kids: (Node | null | false)[]) => h('section', { class: 'pnl-sec' }, h('h3', {}, ...heading(title)), ...kids);
+const fold = (title: string, ...kids: (Node | null | false)[]) => h('details', { class: 'pnl-fold' }, h('summary', {}, ...heading(title)), ...kids);
+/** A large export choice: icon, format name and what it is for. */
+const tile = (name: string, note: string, ic: IconName, fn: () => void, primary = false) =>
+  h('button', { type: 'button', class: `export-tile${primary ? ' primary' : ''}`, onclick: fn },
+    h('span', { class: 'tile-icon' }, icon(ic)), h('span', { class: 'tile-text' }, h('b', {}, name), h('small', {}, note)));
 const btn = (label: string, fn: () => void, ic?: IconName, cls = 'btn') => h('button', { type: 'button', class: cls, onclick: fn }, ic ? icon(ic) : null, label);
 
 function slider(label: string, value: number, min: number, max: number, onInput: (v: number) => void, unit = '', onDone?: () => void): HTMLElement {
@@ -63,6 +81,24 @@ function toggle(label: string, on: boolean, fn: (v: boolean) => void, help?: str
 function brushSizeControl(app: App): HTMLElement | null {
   return app.tool === 'brush' || (app.tool === 'eraser' && !app.eraseWholeArea) || app.tool === 'ink' ?
     slider('Brush size', app.brushSize, 1, 80, (v) => { app.brushSize = v; }, ' px') : null;
+}
+
+/** What shows behind the drawing while you work: never part of the picture or its exports. */
+const BACKDROPS = [['paper', 'Paper', '#f7f2e8'], ['white', 'White', '#ffffff'], ['grey', 'Grey', '#8d8a85'],
+  ['dark', 'Dark', '#2b2a2e'], ['black', 'Black', '#000000'], ['none', 'Transparent', '']] as const;
+function backdropControls(host: PanelHost): HTMLElement {
+  const now = host.prefs.background, custom = now.startsWith('#');
+  const pick = h('input', { type: 'color', value: custom ? now : '#6a8caf', 'aria-label': 'Custom background colour' }) as HTMLInputElement;
+  // Apply on close: the whole workspace redraws on a preference change, which would shut the picker.
+  pick.addEventListener('change', () => host.setPrefs({ background: pick.value }));
+  const chip = (id: string, label: string, color: string) =>
+    h('button', { type: 'button', class: `chip bg-chip${now === id ? ' on' : ''}`, 'aria-pressed': String(now === id), title: `${label} background`, onclick: () => host.setPrefs({ background: id }) },
+      h('span', { class: `bg-swatch${color ? '' : ' checker'}`, style: color ? `background:${color}` : null }), label);
+  return h('div', { class: 'bg-pick' },
+    h('div', { class: 'muted small' }, 'Background while you work'),
+    h('div', { class: 'chips' }, ...BACKDROPS.map(([id, label, color]) => chip(id, label, color)),
+      h('label', { class: `chip bg-chip${custom ? ' on' : ''}`, title: 'Custom background colour' },
+        h('span', { class: 'bg-swatch', style: `background:${pick.value}` }), 'Custom', pick)));
 }
 
 function sceneControls(app: App, host: PanelHost): HTMLElement {
@@ -121,10 +157,7 @@ function openPanel(app: App, host: PanelHost): Node[] {
         btn('Longer', () => app.setHold(ei, e.length + 1), 'plus')),
       !holdsLocked(p) && h('p', { class: 'muted small' }, 'Repeated pictures were already joined into holds, so each drawing is coloured once.'),
     ),
-    section('Behind the drawing',
-      h('div', { class: 'chips' }, ...(['paper', 'white', 'grey', 'dark', 'none'] as const).map((b) =>
-        h('button', { type: 'button', class: `chip${host.prefs.background === b ? ' on' : ''}`, 'aria-pressed': String(host.prefs.background === b), onclick: () => host.setPrefs({ background: b }) }, b === 'none' ? 'See-through' : b[0]!.toUpperCase() + b.slice(1)))),
-    ),
+    section('Behind the drawing', backdropControls(host)),
     section('Start over', h('div', { class: 'row' }, btn('Open another', host.open, 'open'), btn('Sample', host.sample, 'image')),
       p.source.twoDope ? h('div', { class: 'row' }, btn('Open another 2Dope layer', host.openAnotherLayer, 'open'),
         btn('Refresh source', host.refreshSource, 'open')) : null),
@@ -180,6 +213,9 @@ function fillPanel(app: App, host: PanelHost): Node[] {
       }, 'wand', 'btn primary wide'),
       h('p', { class: 'muted small' }, 'Repeat keeps hand edits, erasures, and approved drawings.')),
     section('Tools',
+      toggle('Keep fills off the background', app.fillInside, (on) => app.setFillInside(on),
+        'Fill refuses the open space around the drawing, so a stray click cannot colour the background.'),
+      backdropControls(host),
       brushSizeControl(app),
       h('ul', { class: 'keys' },
         h('li', {}, h('kbd', {}, 'F'), ' Fill: click a shape, or drag across several'),
@@ -585,13 +621,20 @@ function lightPanel(app: App, host: PanelHost, pointControls: HTMLElement | null
     const count = p.shapes.filter((s) => s.light === id).length;
     const color = h('input', { type: 'color', value: l.color, 'aria-label': `${l.name} colour` }) as HTMLInputElement;
     color.addEventListener('input', () => app.editLight(id, { color: color.value }));
-    const on = h('input', { type: 'checkbox', 'aria-label': `Show ${l.name}` }) as HTMLInputElement;
-    on.checked = l.on;
-    on.addEventListener('change', () => app.editLight(id, { on: on.checked }));
-    return h('div', { class: `light${app.lightId === id ? ' on' : ''}` },
+    const shown = h('button', { type: 'button', class: `light-tog${l.on ? ' on' : ''}`, 'aria-pressed': String(l.on),
+      title: l.on ? `Hide ${l.name} while working` : `Show ${l.name}`, 'aria-label': `Show ${l.name}`,
+      onclick: () => app.editLight(id, { on: !l.on }) }, icon('eye'));
+    const final = l.on && app.exportChoice.lights[id] !== false;
+    const kept = h('button', { type: 'button', class: `light-tog${final ? ' on' : ''}`, 'aria-pressed': String(final), disabled: !l.on,
+      title: final ? `${l.name} is in the final render. Click to leave it out of exports.` : `${l.name} is left out of exports. Click to include it.`,
+      'aria-label': `Include ${l.name} in the final render`,
+      onclick: () => { app.exportChoice.lights[id] = !final; app.emit('panel'); app.emit('canvas'); } }, icon('film'));
+    return h('div', { class: `light${app.lightId === id ? ' on' : ''}${l.on ? '' : ' off'}` },
       h('button', { type: 'button', class: 'light-pick', 'aria-pressed': String(app.lightId === id), onclick: () => { app.lightId = id; app.shape = null; app.emit('all'); } },
-        h('span', { class: 'light-dot', style: `background:${l.color}` }), h('b', {}, l.name), h('small', {}, l.covers ? 'covers all colour' : `${count} shape${count === 1 ? '' : 's'}`)),
-      color, on);
+        h('span', { class: 'light-dot', style: `background:${l.color}` }), h('b', {}, l.name),
+        l.covers ? h('small', {}, 'covers all colour')
+          : h('small', { class: 'light-count', title: `${count} shape${count === 1 ? '' : 's'} on this light` }, icon('part'), h('span', {}, String(count)), count === 1 ? ' shape' : ' shapes')),
+      color, shown, kept);
   };
   const l = app.light, s = app.selected;
   const carried = s && (p.shadowSuggestions ?? []).some((q) => q.accepted && q.shape === s.id && q.at === app.ei &&
@@ -692,37 +735,37 @@ function sendPanel(app: App, host: PanelHost): Node[] {
       !in2Dope ? toggle('Combined picture too', c.combined, (v) => { c.combined = v; }) : null),
     section('Frames', h('div', { class: 'row range' }, h('label', {}, 'From ', from), h('label', {}, 'to ', to), btn('All', () => { app.setRange(1, frames); app.emit('panel'); }))),
     section('Export',
-      btn('PNG layers (ZIP)', async () => {
+      h('div', { class: 'export-tiles' },
+      tile('PNG layers', 'Each pass as its own picture sequence, for compositing', 'layers', async () => {
         const b = busy('Making pictures');
         try {
           const zip = await exportPngLayers(p, c, b.set);
           download(zip, `${p.name.replace(/[^\w-]+/g, '_') || 'shot'}_layers.zip`);
           toast('Exported. Open README.txt in the ZIP for the stacking order.');
         } catch (e) { toast(`Export failed: ${(e as Error).message}`); } finally { b.close(); }
-      }, 'zip', 'btn primary wide'),
-      btn('GIF animation', async () => {
-        const progress = busy('Making GIF');
-        try {
-          const { exportGif } = await import('../io/gif-export');
-          download(await exportGif(p, c, progress.set), `${p.name}.gif`);
-        } catch (error) { toast((error as Error).message, 5000); }
-        finally { progress.close(); }
-      }, 'image'),
-      btn('MP4 video', async () => {
-        const progress = busy('Making MP4');
-        try { download(await exportMp4(p, structuredClone(c), progress.set), `${p.name.replace(/[^\w-]+/g, '_') || 'shot'}.mp4`); }
-        catch (error) { toast(`Export failed: ${(error as Error).message}`); }
-        finally { progress.close(); }
-      }, 'save', 'btn wide'),
-      btn('Video with transparency (PNG sequence)', async () => {
+      }, true),
+      tile('Transparent video', 'PNG frames with alpha for Resolve, Premiere and Final Cut', 'alpha', async () => {
         const choice = structuredClone(c), progress = busy('Making transparent frames');
         try {
           download(await exportPngSequence(p, choice, progress.set), `${p.name.replace(/[^\w-]+/g, '_') || 'shot'}_transparent.zip`);
           toast('Unzip it and import the folder as one clip. README.txt has steps for Resolve, Premiere and Final Cut.', 6500);
         } catch (error) { toast(`Export failed: ${(error as Error).message}`); }
         finally { progress.close(); }
-      }, 'image', 'btn wide'),
-      h('p', { class: 'muted small' }, 'MP4 has a white background. For a clip that sits over other footage in your editor, use Video with transparency.'),
+      }),
+      tile('MP4 video', 'Quick preview to share. White background', 'film', async () => {
+        const progress = busy('Making MP4');
+        try { download(await exportMp4(p, structuredClone(c), progress.set), `${p.name.replace(/[^\w-]+/g, '_') || 'shot'}.mp4`); }
+        catch (error) { toast(`Export failed: ${(error as Error).message}`); }
+        finally { progress.close(); }
+      }),
+      tile('GIF', 'Looping animation for the web', 'gif', async () => {
+        const progress = busy('Making GIF');
+        try {
+          const { exportGif } = await import('../io/gif-export');
+          download(await exportGif(p, c, progress.set), `${p.name}.gif`);
+        } catch (error) { toast((error as Error).message, 5000); }
+        finally { progress.close(); }
+      })),
       btn('Save project (.tiedown)', host.save, 'save', 'btn wide'),
       h('p', { class: 'muted small' }, 'Keep both files: your .2dope or pictures, and the .tiedown project with every swatch, shape and key.')),
     fold('More export formats',
@@ -736,14 +779,14 @@ function sendPanel(app: App, host: PanelHost): Node[] {
           else download(await exportOra(p, frame, choice), `${name}_${frame}.ora`);
         } catch (error) { toast((error as Error).message, 5000); }
         finally { progress.close(); }
-      }, 'save'))),
+      }, format === 'Sprite sheet' ? 'frames' : 'layers'))),
     section('2Dope',
       p.source.twoDope?.archiveKey
-        ? btn('Back to 2Dope', host.sendToTwoDope, 'save', 'btn wide') : null,
+        ? btn('Back to 2Dope', host.sendToTwoDope, 'send', 'btn primary wide') : null,
       canReturn && p.layerDrafts?.length && host.sendProjectToTwoDope ? h('div', {},
         btn('Send all project layers to 2Dope', host.sendProjectToTwoDope, 'send', 'btn wide'),
         h('p', { class: 'muted small' }, `Includes ${p.layerDrafts.length + 1} editable layers. The export switches apply to every layer in the copy.`)) : null,
-      canReturn ? btn('Add to or update a returned 2Dope copy', host.updateReturnedShot, 'save', 'btn wide') : null,
+      canReturn ? btn('Add to or update a returned 2Dope copy', host.updateReturnedShot, 'layers', 'btn wide') : null,
       !canReturn ? btn('New 2Dope project (.2dope)', async () => {
         const choice = structuredClone(c), revision = app.revision, progress = busy('Making 2Dope project');
         try {
@@ -753,13 +796,13 @@ function sendPanel(app: App, host: PanelHost): Node[] {
           toast('Downloaded the 2Dope project. Open it in 2Dope.');
         } catch (error) { toast(`Could not export to 2Dope. ${(error as Error).message}`, 6500); }
         finally { progress.close(); }
-      }, 'save', 'btn wide') : null,
+      }, 'open', 'btn primary wide') : null,
       canReturn
         ? h('p', { class: 'muted small' }, 'Returns Line, Color and the light passes in a 2Dope precomp. Affect ink passes are baked into the raster Line.')
         : h('p', { class: 'muted small' }, 'Makes a 2Dope shot with Line, Color and each light pass on its own layer, keeping every hold. Affect ink passes are baked into the Line.')),
     section('Share TieDown', btn('Copy app link', async () => {
       try { await navigator.clipboard.writeText(new URL('./', window.location.href).href); toast('TieDown link copied.'); }
       catch { toast('Could not copy the link. Use the web address from this tab.'); }
-    }, 'send')),
+    }, 'link')),
   ];
 }

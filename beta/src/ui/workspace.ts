@@ -42,7 +42,7 @@ const TOOL_INFO: Record<Tool, { label: string; icon: IconName; key: string }> = 
   square: { label: 'Square', icon: 'square', key: 'R' },
 };
 
-const BACKGROUNDS: Record<string, string | null> = { paper: '#f7f2e8', white: '#ffffff', grey: '#8d8a85', dark: '#2b2a2e', none: null };
+const BACKGROUNDS: Record<string, string | null> = { paper: '#f7f2e8', white: '#ffffff', grey: '#8d8a85', dark: '#2b2a2e', black: '#000000', none: null };
 const POINT_LIMITS = [4, 6, 8, 12] as const;
 const SNAP_SCREEN_RADIUS = 10;
 const SNAP_IMAGE_RADIUS = 32;
@@ -122,6 +122,8 @@ export class Workspace {
   private hover: [number, number] | null = null;
   private snapPreview: [number, number] | null = null;
   private space = false;
+  /** The tool and step that were active when the hand was turned on; changing either turns it off. */
+  private handFor: { tool: string; mode: string } | null = null;
   private panelOpen = true;
   private mobileSettingsOpen = false;
   private panelNeedsPausedFrame = false;
@@ -145,6 +147,7 @@ export class Workspace {
       if (this.el.isConnected) this.fit();
     });
     app.on((what) => {
+      if (this.space && this.handFor && (app.tool !== this.handFor.tool || app.mode !== this.handFor.mode)) this.setHand(false);
       if (what === 'all' || what === 'frame' || what === 'panel' || app.mode !== 'light') {
         this.snapPreview = null;
       }
@@ -296,7 +299,7 @@ export class Workspace {
     this.rail.replaceChildren(...[
       ...tools.map((t) => h('button', {
         type: 'button', class: `tool${app.tool === t ? ' on' : ''}`, 'aria-pressed': String(app.tool === t), title: `${TOOL_INFO[t].label} (${TOOL_INFO[t].key})`,
-        onclick: () => app.setTool(t),
+        onclick: () => { this.setHand(false); app.setTool(t); },
       }, icon(TOOL_INFO[t].icon), h('span', { class: 'tool-l' }, TOOL_INFO[t].label))),
       tools.length ? h('hr') : null,
       app.mode !== 'send' ? view('onion', 'Onion', app.view.onion, () => { app.view.onion = !app.view.onion; app.emit('canvas'); this.railRender(); }) : null,
@@ -450,7 +453,7 @@ export class Workspace {
     x.setTransform(1, 0, 0, 1, 0, 0);
     x.clearRect(0, 0, W, H);
     x.setTransform(dpr * this.zoom, 0, 0, dpr * this.zoom, dpr * this.ox, dpr * this.oy);
-    const bg = BACKGROUNDS[this.host.prefs.background] ?? null;
+    const pref = this.host.prefs.background, bg = /^#[0-9a-f]{6}$/i.test(pref) ? pref : BACKGROUNDS[pref] ?? null;
     const page = context ?? p;
     if (bg) { x.fillStyle = bg; x.fillRect(0, 0, page.width, page.height); } else this.checker(x, page.width, page.height);
     this.canvas.style.filter = app.mode !== 'send' && app.view.grey ? 'grayscale(1)' : '';
@@ -744,7 +747,7 @@ export class Workspace {
     app.stop();
     const base = { pts: [[x, y]] as [number, number][], x0: x, y0: y, sx: e.clientX, sy: e.clientY };
     switch (app.tool) {
-      case 'fill': if (!app.fillAt(x, y)) toast('That spot is on a line or outside the drawing.'); this.drag = { kind: 'fill', ...base }; break;
+      case 'fill': if (!app.fillAt(x, y)) toast(app.fillRefused ?? 'That spot is on a line or outside the drawing.'); this.drag = { kind: 'fill', ...base }; break;
       case 'lasso': this.drag = { kind: 'lasso', ...base }; break;
       case 'eraser':
         if (app.eraseWholeArea) {
@@ -973,6 +976,12 @@ export class Workspace {
 
   // ---- keyboard
 
+  private setHand(on: boolean): void {
+    this.space = on;
+    this.handFor = on ? { tool: this.app.tool, mode: this.app.mode } : null;
+    this.canvas.style.cursor = on ? 'grab' : '';
+  }
+
   key(e: KeyboardEvent): boolean {
     const app = this.app;
     const t = e.target as HTMLElement;
@@ -985,7 +994,7 @@ export class Workspace {
     if (mod && k === 's') { this.host.save(); return true; }
     if (mod) return false;
     if (e.key === ' ') { if (!e.repeat) app.play(); return true; }
-    if (k === 'h') { this.space = !this.space; this.canvas.style.cursor = this.space ? 'grab' : ''; toast(this.space ? 'Hand: drag to move the view. Press H again to stop.' : 'Hand off.'); return true; }
+    if (k === 'h') { this.setHand(!this.space); toast(this.space ? 'Hand: drag to move the view. Press H again, or pick a tool, to stop.' : 'Hand off.'); return true; }
     if (k === ',' ) { app.stepDrawing(-1); return true; }
     if (k === '.') { app.stepDrawing(1); return true; }
     if (e.key === 'ArrowLeft') { app.step(-1); return true; }
@@ -1004,7 +1013,7 @@ export class Workspace {
       return true;
     }
     const tool = (Object.keys(TOOL_INFO) as Tool[]).find((q) => TOOL_INFO[q].key.toLowerCase() === k);
-    if (tool && MODE_TOOLS[app.mode].includes(tool)) { app.setTool(tool); return true; }
+    if (tool && MODE_TOOLS[app.mode].includes(tool)) { this.setHand(false); app.setTool(tool); return true; }
     if (k === 'k' && app.mode === 'light') { toast(app.toggleKey()); return true; }
     if (k === 'o') { app.view.onion = !app.view.onion; app.emit('canvas'); this.railRender(); return true; }
     if (k === 'g') { app.view.grey = !app.view.grey; app.emit('canvas'); this.railRender(); return true; }

@@ -1,6 +1,7 @@
 /** The local project browser and routes into the sample, tour and manual. */
 import type { LibraryFolder, LibraryProject } from '../io/library';
 import { samplePoster } from '../sample';
+import { art } from './art';
 import { h } from './dom';
 import { icon, type IconName } from './icons';
 
@@ -38,7 +39,7 @@ function projectCard(a: HomeActions, project: LibraryProject, canMove: boolean):
     data.setData(PROJECT_DRAG, project.id);
   } },
     h('button', { type: 'button', class: 'project-open', 'aria-label': `Open ${label}`, onclick: () => a.openProject(project.id) },
-      h('span', { class: 'project-preview' }, project.preview ? h('img', { src: project.preview, alt: '', loading: 'lazy', draggable: 'false' }) : icon('zip')),
+      h('span', { class: 'project-preview' }, project.preview ? h('img', { src: project.preview, alt: '', loading: 'lazy', draggable: 'false' }) : art('noPreview', 'preview-art')),
       h('span', { class: 'project-caption' }, h('strong', {}, project.name), h('small', {}, detail))),
     h('div', { class: 'project-actions' },
       h('button', { type: 'button', class: 'btn ghost', 'aria-label': `Export ${label}`, onclick: () => a.exportProject(project.id) }, icon('save'), 'Export .tiedown'),

@@ -14,10 +14,10 @@ import { lightingSpill, paintSpecks, type PixelReport } from '../core/pixel-chec
 import { samePixels } from '../core/sequence';
 import {
   circlePoints, exposureAt, exposureStarts, holdProgress, holdsLocked, lightOpacity, lineStyleOf, movesInHold, nextSwatchId, ORIGINAL_PAINT, setKey, squarePoints, swatchName, totalFrames,
-  type DirectionalEdge, type FillReview, type Gradient, type Key, type LightId, type LightTexture, type LineStyle, type PaintLook, type Project, type ReferenceImage, type Seed, type ShadowSettings, type ShadowSuggestion, type Shape, type Swatch,
+  type DirectionalEdge, type Drawing, type FillReview, type Gradient, type Key, type LightId, type LightTexture, type LineStyle, type PaintLook, type Project, type ReferenceImage, type Seed, type ShadowSettings, type ShadowSuggestion, type Shape, type Swatch,
 } from '../core/project';
 import { canCarryShadow, proposedLightPath, shadowSuggestionApplies, trackedLight, trackedPose, warpShadows } from '../core/shadow-transfer';
-import { DEFAULT_FILL, fillFrom, polygonMask, prepareFill, type FillMap, type FillOptions } from '../fill/fill';
+import { DEFAULT_FILL, fillFrom, isBackground, polygonMask, prepareFill, type FillMap, type FillOptions } from '../fill/fill';
 import { repeatDrawing } from '../fill/repeat';
 import { clearCache, colorLayer, composeFrame, makeCanvas } from '../render/render';
 
@@ -71,6 +71,10 @@ export class App {
   eraseWholeArea = false;
   brushSize = 12;
   fillOpts: FillOptions = { ...DEFAULT_FILL };
+  /** Refuse fills that would colour the open space around the drawing. */
+  fillInside = true;
+  /** Why the last fill was refused, for the message shown to the user. */
+  fillRefused: string | null = null;
   view: View = { onion: false, grey: false, partView: false, unlit: false, scene: false };
   sceneContextOn = false;
   exportChoice = { line: true, color: true, lights: {} as Record<string, boolean>, combined: true };
@@ -186,6 +190,8 @@ export class App {
     }
     return m;
   }
+  setFillInside(on: boolean): void { this.fillInside = on; this.emit('panel'); }
+
   setFillOptions(o: Partial<FillOptions>): void { this.fillOpts = { ...this.fillOpts, ...o }; this.maps.clear(); }
 
   /** Mark a deliberate edit, even when an eraser clears an area that is already empty. */
@@ -236,8 +242,13 @@ export class App {
     const p = this.project;
     if (!p) return false;
     const di = this.di;
+    this.fillRefused = null;
     const r = fillFrom(this.mapFor(di), Math.floor(x), Math.floor(y), exact);
     if (!r) return false;
+    if (this.fillInside && isBackground(r, p.width, p.height)) {
+      this.fillRefused = 'That is the background. Fills stay inside the lines; turn off "Keep fills off the background" to colour it.';
+      return false;
+    }
     const idx: number[] = [];
     let nearest = Infinity;
     const seed = { x: Math.floor(x), y: Math.floor(y), swatch: this.swatch, area: r.count };
@@ -251,6 +262,9 @@ export class App {
     this.paintPixels(di, idx, this.swatch, `Fill ${swatchName(p, this.swatch)}`, seed);
     return true;
   }
+
+  /** Colours the whole-area eraser removed entirely from a drawing, so Repeat clears their copies. */
+  private erased = new WeakMap<Drawing, Set<number>>();
 
   /** Clear the clicked fill and its lighting matte on this drawing. */
   eraseAreaAt(x: number, y: number): boolean {
@@ -273,6 +287,11 @@ export class App {
       if (r.mask[i]) pixels[count++] = i;
     }
     this.paintPixels(di, pixels, 0, 'Erase area');
+    if (code !== ORIGINAL_PAINT && !d.paint.includes(code)) {
+      let gone = this.erased.get(d);
+      if (!gone) this.erased.set(d, gone = new Set());
+      gone.add(code);
+    }
     this.emit('panel');
     return true;
   }
@@ -411,6 +430,10 @@ export class App {
     const from = this.di;
     let seeds = this.activeFillSeeds(from);
     if (!seeds.length) return { processed: 0, flagged: 0 };
+    // Colours erased away on the source drawing: their repeated copies downstream are leftovers.
+    // (Undoing the erase puts the colour back on the source, which takes it off this list.)
+    const onSource = new Set(p.drawings[from]!.paint);
+    const stale = new Set([...this.erased.get(p.drawings[from]!) ?? []].filter((id) => !onSource.has(id)));
 
     const tracked = new Set(seeds.map((s) => s.swatch));
     const visited = new Set(p.exposures.slice(0, this.ei + 1).map((e) => e.drawing));
@@ -452,7 +475,7 @@ export class App {
       visited.add(di);
       processed++;
       const before = { paint: d.paint, owners: d.paintOwners, seeds: p.seeds[di], flag: p.flags[di], review: p.fillReview?.[di] };
-      const guess = repeatDrawing(d, this.mapFor(di), previous, seeds, (id) => swatchName(p, id));
+      const guess = repeatDrawing(d, this.mapFor(di), previous, seeds, (id) => swatchName(p, id), stale);
       const issue = guess.issue ?? comparePartAreas(baseline, areas(guess.paint), (id) => tracked.has(id) ? swatchName(p, id) : null);
       const manual = (before.seeds ?? []).filter((s) => !s.repeated);
       const repeated = guess.seeds.filter((s) => !manual.some((m) => m.swatch === s.swatch && Math.hypot(m.x - s.x, m.y - s.y) < 4));

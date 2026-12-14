@@ -135,6 +135,20 @@ export interface FillMap {
   opts: FillOptions;
 }
 
+/**
+ * Whether a fill is the open space around the drawing rather than a part of it: it reaches all four
+ * edges of the picture, or covers at least half of the picture's border. A body cut off by the bottom
+ * edge touches one edge, or a short run of three, so it still counts as a part.
+ */
+export function isBackground(r: FillResult, w: number, h: number): boolean {
+  if (r.x0 > 0 && r.y0 > 0 && r.x1 < w - 1 && r.y1 < h - 1) return false;
+  let edge = 0;
+  for (let x = 0; x < w; x++) edge += r.mask[x]! + r.mask[(h - 1) * w + x]!;
+  for (let y = 1; y < h - 1; y++) edge += r.mask[y * w]! + r.mask[y * w + w - 1]!;
+  const all = r.x0 === 0 && r.y0 === 0 && r.x1 === w - 1 && r.y1 === h - 1;
+  return all || edge >= (w + h - 2);
+}
+
 export function prepareFill(alpha: Uint8Array, w: number, h: number, opts: FillOptions = DEFAULT_FILL): FillMap {
   const N = w * h;
   const barrier = new Uint8Array(N);

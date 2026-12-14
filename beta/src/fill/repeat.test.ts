@@ -70,7 +70,7 @@ describe('Repeat Fills', () => {
     app.approve(0);
     expect(app.carryFills()).toEqual({ processed: 2, flagged: 1 });
     expect(p.fillReview?.[1]).toEqual({ swatch: 1, reference: 0 });
-    expect(p.flags[1]).toMatch(/Fill coverage for Skin is \d+% lower/);
+    expect(p.flags[1]).toMatch(/Skin is now in 2 pieces/);
     expect(p.flags[2]).toBeUndefined();
     expect(p.drawings[2]!.paint[cell(73, 40)]).toBe(1);
   });
