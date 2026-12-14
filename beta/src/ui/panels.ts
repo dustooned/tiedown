@@ -5,7 +5,7 @@
 import { hasShapeAngle, holdsLocked, lineStyleOf, resolvedLightShape, supportsDirectionalEdge, swatchName, type DirectionalEdge, type Gradient, type LightId, type ShadowSuggestion, type Shape } from '../core/project';
 import { canCarryShadow, shadowSuggestionApplies } from '../core/shadow-transfer';
 import { naturalCompare } from '../core/sequence';
-import { exportPngLayers, download } from '../io/exportpng';
+import { exportPngLayers, exportPngSequence, download } from '../io/exportpng';
 import { exportMp4 } from '../io/video';
 import { checkPreview, compareShadow, makeCanvas } from '../render/render';
 import type { App, Mode, PixelFinding } from './app';
@@ -714,6 +714,15 @@ function sendPanel(app: App, host: PanelHost): Node[] {
         catch (error) { toast(`Export failed: ${(error as Error).message}`); }
         finally { progress.close(); }
       }, 'save', 'btn wide'),
+      btn('Video with transparency (PNG sequence)', async () => {
+        const choice = structuredClone(c), progress = busy('Making transparent frames');
+        try {
+          download(await exportPngSequence(p, choice, progress.set), `${p.name.replace(/[^\w-]+/g, '_') || 'shot'}_transparent.zip`);
+          toast('Unzip it and import the folder as one clip. README.txt has steps for Resolve, Premiere and Final Cut.', 6500);
+        } catch (error) { toast(`Export failed: ${(error as Error).message}`); }
+        finally { progress.close(); }
+      }, 'image', 'btn wide'),
+      h('p', { class: 'muted small' }, 'MP4 has a white background. For a clip that sits over other footage in your editor, use Video with transparency.'),
       btn('Save project (.tiedown)', host.save, 'save', 'btn wide'),
       h('p', { class: 'muted small' }, 'Keep both files: your .2dope or pictures, and the .tiedown project with every swatch, shape and key.')),
     fold('More export formats',

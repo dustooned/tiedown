@@ -67,6 +67,65 @@ export async function exportPngLayers(p: Project, choice: ExportChoice, onProgre
 
 const folder = (name: string) => name.toLowerCase().replace(/\s+/g, '-');
 
+/** Import notes for the editors students use. PNG keeps straight (unpremultiplied) alpha. */
+function sequenceNote(p: Project, name: string, frames: number): string {
+  const fps = Number(p.fps.toFixed(3));
+  return [
+    `TieDown transparent video: ${p.name}`,
+    `${frames} frames, ${p.width}×${p.height}, ${fps} fps. Files ${name}_0001.png to ${name}_${String(frames).padStart(4, '0')}.png.`,
+    'Each frame is the finished picture with a transparent background (straight alpha).',
+    '',
+    'DaVinci Resolve',
+    '1. In the Media Pool, choose Import Media and pick any frame in this folder. With',
+    '   "Show individual frames" turned off, the folder comes in as one clip.',
+    `2. Right-click the clip > Clip Attributes. Set Video Frame Rate to ${fps}.`,
+    '3. If the background shows as black, set Alpha Mode to Straight in the same window.',
+    '',
+    'Adobe Premiere Pro',
+    '1. File > Import, select the first frame, tick "Image Sequence", then Open.',
+    `2. Right-click the clip > Modify > Interpret Footage. Choose "Assume this frame rate" and enter ${fps}.`,
+    '',
+    'Final Cut Pro',
+    'Final Cut does not import picture sequences directly. In Compressor, choose',
+    `File > Add Image Sequence, pick this folder, set the frame rate to ${fps}, and export`,
+    'with Apple ProRes 4444, which keeps transparency. Import that movie into Final Cut.',
+    '',
+    'Keep the frames together in this folder and do not rename them.',
+  ].join('\n');
+}
+
+/**
+ * The finished picture as one transparent PNG per frame, numbered from 0001 so video editors read
+ * the folder as a single clip with an alpha channel.
+ */
+export async function exportPngSequence(p: Project, choice: ExportChoice, onProgress?: (done: number, all: number) => void): Promise<Blob> {
+  const zip = new ZipWriter(new BlobWriter('application/zip'));
+  const [a, b] = p.range, total = b - a + 1;
+  const safe = p.name.replace(/[^\w-]+/g, '_') || 'shot', dir = `${safe}_transparent`;
+  const only = Object.fromEntries(p.lights.map((l) => [l.id, choice.lights[l.id] !== false]));
+  const starts = exposureStarts(p), frame = makeCanvas(p.width, p.height);
+  await zip.add(`${dir}/README.txt`, new TextReader(sequenceNote(p, safe, total)));
+  let renderedExposure = -1, renderedProgress = 0, png: Blob | null = null;
+  try {
+    for (let f = a; f <= b; f++) {
+      onProgress?.(f - a, total);
+      const ei = exposureAt(p, f), progress = holdProgress(p, ei, f, starts[ei]);
+      // A held drawing reuses its encoded picture unless a light moves during the hold.
+      if (!png || ei !== renderedExposure || progress !== renderedProgress) {
+        composeFrame(p, ei, { color: choice.color, line: choice.line, lights: true, only, holdProgress: progress }, frame);
+        png = await blob(frame);
+        renderedExposure = ei;
+        renderedProgress = progress;
+      }
+      await zip.add(`${dir}/${safe}_${String(f - a + 1).padStart(4, '0')}.png`, new BlobReader(png), { level: 0 });
+    }
+    onProgress?.(total, total);
+    return await zip.close();
+  } finally {
+    frame.width = 0;
+  }
+}
+
 export function download(b: Blob, name: string): void {
   const url = URL.createObjectURL(b);
   const a = document.createElement('a');
