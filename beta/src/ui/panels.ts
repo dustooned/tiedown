@@ -2,7 +2,7 @@
  * The side panel: what you can set in the current mode, in plain words, with a short "how" card
  * at the bottom that teaches the step. Everything advanced sits under a "More" fold.
  */
-import { hasShapeAngle, holdsLocked, resolvedLightShape, supportsDirectionalEdge, swatchName, type DirectionalEdge, type Gradient, type LightId, type ShadowSuggestion, type Shape } from '../core/project';
+import { hasShapeAngle, holdsLocked, lineStyleOf, resolvedLightShape, supportsDirectionalEdge, swatchName, type DirectionalEdge, type Gradient, type LightId, type ShadowSuggestion, type Shape } from '../core/project';
 import { canCarryShadow, shadowSuggestionApplies } from '../core/shadow-transfer';
 import { naturalCompare } from '../core/sequence';
 import { exportPngLayers, download } from '../io/exportpng';
@@ -16,6 +16,7 @@ import { icon, type IconName } from './icons';
 import { reviewLighting, type LocateFinding } from './lighting-review';
 import { readBitmap } from './reference';
 import type { Prefs } from './prefs';
+import { exportStandaloneTwoDope } from '../io/twodope-export';
 
 export interface PanelHost {
   open(): void;
@@ -26,6 +27,7 @@ export interface PanelHost {
   sample(): void;
   save(): void;
   sendToTwoDope(): void;
+  sendProjectToTwoDope?(): void;
   updateReturnedShot(): void;
   prefs: Prefs;
   setPrefs(p: Partial<Prefs>): void;
@@ -59,7 +61,7 @@ function toggle(label: string, on: boolean, fn: (v: boolean) => void, help?: str
 }
 
 function brushSizeControl(app: App): HTMLElement | null {
-  return app.tool === 'brush' || app.tool === 'eraser' || app.tool === 'ink' ?
+  return app.tool === 'brush' || (app.tool === 'eraser' && !app.eraseWholeArea) || app.tool === 'ink' ?
     slider('Brush size', app.brushSize, 1, 80, (v) => { app.brushSize = v; }, ' px') : null;
 }
 
@@ -182,7 +184,7 @@ function fillPanel(app: App, host: PanelHost): Node[] {
       h('ul', { class: 'keys' },
         h('li', {}, h('kbd', {}, 'F'), ' Fill: click a shape, or drag across several'),
         h('li', {}, h('kbd', {}, 'L'), ' Lasso: draw round an area. Hold Alt to clear'),
-        h('li', {}, h('kbd', {}, 'B'), ' Brush and ', h('kbd', {}, 'E'), ' Eraser: hard edges, for touch-ups'),
+        h('li', {}, h('kbd', {}, 'B'), ' Brush for touch-ups. Use ', h('kbd', {}, 'E'), ' Eraser in Brush or Whole area mode.'),
         h('li', {}, h('kbd', {}, 'I'), ' Pick: take the swatch under the cursor'))),
     fold('More fill settings',
       slider('Close gaps up to', app.fillOpts.gap, 0, 16, (v) => app.setFillOptions({ gap: v }), ' px'),
@@ -231,17 +233,33 @@ function drawingSwatchControls(app: App): HTMLElement | null {
 }
 
 function inkControls(app: App): HTMLElement {
-  const p = app.project!, part = app.inkPart, color = p.inkColors?.[part];
+  const p = app.project!, part = app.inkPart, color = p.inkColors?.[part], style = lineStyleOf(p);
+  if (!style.on) {
+    return section('Line colour', toggle('Colour lines', false, (on) => app.setLineStyle({ on })),
+      h('p', { class: 'muted small' }, 'Lines show their drawn colour. Your ink colours and brush marks are kept for when you turn this back on.'));
+  }
   const target = h('select', { 'aria-label': 'Ink target', onchange: (e: Event) => {
     app.inkPart = Number((e.target as HTMLSelectElement).value);
     app.emit('panel');
   } }, h('option', { value: 0, selected: part === 0 }, 'All lines'), ...p.swatches.map((s) =>
-    h('option', { value: s.id, selected: part === s.id }, `${s.name}${p.inkColors?.[s.id] ? ' · Custom ink' : ''}`)));
+    h('option', { value: s.id, selected: part === s.id }, `Lines by ${s.name}${p.inkColors?.[s.id] ? ' · Custom' : ''}`)));
   const pick = h('input', { type: 'color', value: color ?? '#47333f', 'aria-label': 'Shot ink colour' });
   pick.addEventListener('change', () => app.setInkColor(part, pick.value));
-  return section('Ink colour', h('label', { class: 'field' }, h('span', {}, 'Ink target'), target),
-    toggle('Colour this ink across the shot', !!color, (on) => app.setInkColor(part, on ? pick.value : undefined)),
-    color ? h('label', { class: 'field' }, h('span', {}, 'Shot ink colour'), pick) : null,
+  const custom = Object.keys(p.inkColors ?? {}).length;
+  return section('Line colour',
+    toggle('Colour lines', true, (on) => app.setLineStyle({ on }), 'Turn off to see the drawn line colour. Nothing is deleted.'),
+    slider('Strength', style.mix, 0, 100, (v) => app.setLineStyle({ mix: v }, false), '%', () => app.setLineStyle({}, true)),
+    toggle('Match lines to fills', style.matchFills, (matchFills) => app.setLineStyle({ matchFills }),
+      'Each line takes a darker shade of the fill beside it, so colour holds follow their swatches.'),
+    style.matchFills ? slider('Darker than fill', style.depth, 0, 100, (v) => app.setLineStyle({ depth: v }, false), '%', () => app.setLineStyle({}, true)) : null,
+    h('label', { class: 'field' }, h('span', {}, 'Colour for'), target),
+    toggle(part ? 'Custom colour for these lines' : 'One colour for all lines', !!color, (on) => app.setInkColor(part, on ? pick.value : undefined)),
+    color ? h('label', { class: 'field' }, h('span', {}, 'Line colour'), pick) : null,
+    custom > 1 || (custom && !color) ? btn('Clear all line colours', () => {
+      for (const id of Object.keys(p.inkColors ?? {})) app.setInkColor(Number(id), undefined);
+    }, 'close') : null,
+    h('p', { class: 'muted small' }, style.matchFills ? 'Order: brush marks, then a custom colour for a swatch, then the matched fill, then the colour for all lines.'
+      : 'Order: brush marks, then a custom colour for a swatch, then the colour for all lines.'),
     app.tool === 'ink' ? h('p', { class: 'muted small' }, 'Brush the lines with the selected swatch. Hold Alt to remove a brush mark.') :
       btn('Ink brush', () => app.setTool('ink'), 'pen'));
 }
@@ -663,8 +681,9 @@ function sendPanel(app: App, host: PanelHost): Node[] {
         } }, h('option', { value: 'png', selected: app.exportPreview === 'png' }, 'PNG layers'),
         h('option', { value: 'mp4', selected: app.exportPreview === 'mp4' }, 'MP4'),
         h('option', { value: 'gif', selected: app.exportPreview === 'gif' }, 'GIF'),
-        canReturn ? h('option', { value: '2dope', selected: in2Dope }, '2Dope') : null)),
-      in2Dope ? h('p', { class: 'muted small' }, 'Full source layer. A Soft Light Lit side bakes into Color when both are enabled.') : null),
+        h('option', { value: '2dope', selected: in2Dope }, '2Dope'))),
+      in2Dope ? h('p', { class: 'muted small' }, canReturn ? 'Full source layer. A Soft Light Lit side bakes into Color when both are enabled.'
+        : 'A Soft Light Lit side is kept as its own layer above Color.') : null),
     section('Layers to export',
       h('div', { class: 'row' }, btn('Everything', () => preset(true, true)), btn('No lighting', () => preset(true, false)), btn('Lighting only', () => preset(false, true))),
       toggle('Line (your drawing)', c.line, (v) => { c.line = v; updateCanvas(); }),
@@ -712,10 +731,23 @@ function sendPanel(app: App, host: PanelHost): Node[] {
     section('2Dope',
       p.source.twoDope?.archiveKey
         ? btn('Back to 2Dope', host.sendToTwoDope, 'save', 'btn wide') : null,
+      canReturn && p.layerDrafts?.length && host.sendProjectToTwoDope ? h('div', {},
+        btn('Send all project layers to 2Dope', host.sendProjectToTwoDope, 'send', 'btn wide'),
+        h('p', { class: 'muted small' }, `Includes ${p.layerDrafts.length + 1} editable layers. The export switches apply to every layer in the copy.`)) : null,
       canReturn ? btn('Add to or update a returned 2Dope copy', host.updateReturnedShot, 'save', 'btn wide') : null,
-      p.source.twoDope?.archiveKey
+      !canReturn ? btn('New 2Dope project (.2dope)', async () => {
+        const choice = structuredClone(c), revision = app.revision, progress = busy('Making 2Dope project');
+        try {
+          const blob = await exportStandaloneTwoDope(p, choice, progress.set);
+          if (app.project !== p || app.revision !== revision) throw new Error('The project changed during export. Try exporting again.');
+          download(blob, `${p.name.replace(/[^\w-]+/g, '_') || 'shot'}.2dope`);
+          toast('Downloaded the 2Dope project. Open it in 2Dope.');
+        } catch (error) { toast(`Could not export to 2Dope. ${(error as Error).message}`, 6500); }
+        finally { progress.close(); }
+      }, 'save', 'btn wide') : null,
+      canReturn
         ? h('p', { class: 'muted small' }, 'Returns Line, Color and the light passes in a 2Dope precomp. Affect ink passes are baked into the raster Line.')
-        : h('p', { class: 'muted small' }, 'Open an original .2dope to send Line, Color and Shadow back to 2Dope.')),
+        : h('p', { class: 'muted small' }, 'Makes a 2Dope shot with Line, Color and each light pass on its own layer, keeping every hold. Affect ink passes are baked into the Line.')),
     section('Share TieDown', btn('Copy app link', async () => {
       try { await navigator.clipboard.writeText(new URL('./', window.location.href).href); toast('TieDown link copied.'); }
       catch { toast('Could not copy the link. Use the web address from this tab.'); }

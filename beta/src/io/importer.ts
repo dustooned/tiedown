@@ -17,15 +17,26 @@ interface PictureTiming { name?: string; fps: number; cuts?: Set<number> }
 
 export type Found =
   | { kind: 'tiedown'; archive: Blob; open: () => Promise<Project> }
-  | { kind: '2dope'; name: string; file: TwoDopeFile }
+  | { kind: '2dope'; name: string; file: TwoDopeFile; close: () => Promise<void> }
   | { kind: 'video'; file: File }
   | { kind: 'document'; file: File }
   | { kind: 'pictures'; name: string; items: LayeredPicture[]; missing: number[]; others: number; timing?: PictureTiming; close?: () => Promise<void> }
-  | { kind: 'nested'; name: string; choices: { name: string; blob: () => Promise<Blob> }[] }
+  | { kind: 'nested'; name: string; choices: { name: string; blob: () => Promise<Blob> }[]; close: () => Promise<void> }
   | { kind: 'unsupported'; message: string };
 
 const ART_DOCUMENT = /\.(gif|svg|ora|psd|pdf)$/i;
 const NEVER = /\.(heic|heif|tif|tiff|eps|prores)$/i;
+
+/** Project archives, documents and videos are separate shots. Keep sequence frames and passes together. */
+export function libraryImportGroups(files: File[]): File[][] {
+  const groups: File[][] = [], pictures: File[] = [];
+  for (const file of files) {
+    if (PICTURE.test(file.name) || file.name === 'export.json') pictures.push(file);
+    else groups.push([file]);
+  }
+  if (pictures.length) groups.push(pictures);
+  return groups;
+}
 
 /** What a set of dropped or picked files holds. */
 export async function inspect(files: File[]): Promise<Found> {
@@ -95,11 +106,12 @@ async function inspectZip(blob: Blob, name: string): Promise<Found> {
         try { return await openProject(z.entries); } finally { await z.close(); }
       } };
     }
-    return { kind: '2dope', name, file: await readTwoDope(z.entries, z.skipped === 0) };
+    try { return { kind: '2dope', name, file: await readTwoDope(z.entries, z.skipped === 0), close: z.close }; }
+    catch (error) { await z.close(); throw error; }
   }
   const nested = z.entries.filter((e) => /\.(2dope|tiedown)$/i.test(shownName(e)));
   if (nested.length) {
-    return { kind: 'nested', name, choices: nested.sort((a, b) => naturalCompare(shownName(a), shownName(b))).map((e) => ({ name: shownName(e), blob: () => entryBlob(e) })) };
+    return { kind: 'nested', name, choices: nested.sort((a, b) => naturalCompare(shownName(a), shownName(b))).map((e) => ({ name: shownName(e), blob: () => entryBlob(e) })), close: z.close };
   }
   const pics = z.entries.filter((e) => PICTURE.test(shownName(e)));
   if (pics.length) {

@@ -9,6 +9,10 @@
 export interface Gradient { kind: 'linear' | 'radial'; color2: string; angle: number }
 export interface PaintLook { color: string; grad: Gradient | null }
 
+export function gradientAngle(gradient: Gradient): number {
+  return Number.isFinite(gradient.angle) ? gradient.angle % 360 : 90;
+}
+
 export interface Swatch {
   /** 1..255. 0 in paint means "not painted". */
   id: number;
@@ -22,6 +26,32 @@ export interface Swatch {
 
 /** In drawings with sourceFill, this paint byte keeps the original RGBA pixel directly. */
 export const ORIGINAL_PAINT = 255;
+
+/** How TieDown recolours the drawn lines across the shot. */
+export interface LineStyle {
+  /** False shows every line in its drawn colour. Ink colours and brush marks stay saved. */
+  on: boolean;
+  /** Lines without their own ink colour take a darker shade of the fill beside them. */
+  matchFills?: boolean;
+  /** For matched lines, how much darker than the fill, 0–100. */
+  depth?: number;
+  /** How much the new colour replaces the drawn colour, 0–100. */
+  mix?: number;
+}
+
+export const DEFAULT_LINE_STYLE: Required<LineStyle> = { on: true, matchFills: false, depth: 45, mix: 100 };
+
+export function lineStyleOf(p: Pick<Project, 'lineStyle'>): Required<LineStyle> {
+  const s = p.lineStyle, clamp = (v: unknown, d: number) => Number.isFinite(v) ? Math.max(0, Math.min(100, v as number)) : d;
+  return { on: s?.on !== false, matchFills: !!s?.matchFills, depth: clamp(s?.depth, DEFAULT_LINE_STYLE.depth), mix: clamp(s?.mix, DEFAULT_LINE_STYLE.mix) };
+}
+
+/** Whether this drawing's lines differ from their drawn colour. */
+export function linesRecoloured(p: Project, di: number): boolean {
+  const style = lineStyleOf(p);
+  if (!style.on || style.mix <= 0) return false;
+  return style.matchFills || !!p.drawings[di]?.ink || Object.keys(p.inkColors ?? {}).length > 0;
+}
 
 export interface Drawing {
   id: string;
@@ -201,6 +231,8 @@ export interface Project {
   dismissedLighting?: string[];
   /** Shot-wide ink colours linked to flat swatches. Part 0 is the default for all ink. */
   inkColors?: Record<number, string>;
+  /** Shot-wide switches for line colouring. Absent means on, full strength, with no fill matching. */
+  lineStyle?: LineStyle;
   /** An independent viewing and color-sampling image, excluded from artwork exports. */
   reference?: ReferenceImage;
   /** A preview backdrop behind the drawing in Fill and Light. */

@@ -5,7 +5,7 @@
  */
 import { fadeOutline, outlinePoints, pathBounds, pointFeatherOutline, setTangent, shiftDuringHold, traceLightPath, type LightPath, type Point } from '../core/lightpath';
 import type { PixelSpot } from '../core/pixel-check';
-import { holdProgress, moveCorner, resolvedLightShape, setKey, supportsDirectionalEdge, type DirectionalEdge, type Gradient, type Key, type LightId, type Project, type Shape } from '../core/project';
+import { gradientAngle, holdProgress, moveCorner, resolvedLightShape, setKey, supportsDirectionalEdge, type DirectionalEdge, type Gradient, type Key, type LightId, type Project, type Shape } from '../core/project';
 import { nearestInk } from '../core/snap';
 import { proposedLightPath } from '../core/shadow-transfer';
 import { composeFrame, inkLayer, lineOf, litInkLayer, makeCanvas, partView } from '../render/render';
@@ -66,6 +66,12 @@ export class Workspace {
   private readonly canvas = h('canvas', { class: 'stage-canvas', 'aria-label': 'Drawing' });
   private readonly stage = h('div', { class: 'stage' });
   private readonly sceneStatus = h('div', { class: 'scene-status', role: 'status', hidden: true });
+  private readonly eraseBrush = h('button', { type: 'button', class: 'btn',
+    onclick: () => this.app.setEraseWholeArea(false) }, 'Brush');
+  private readonly eraseArea = h('button', { type: 'button', class: 'btn', title: 'Tap a fill to clear its colour and lighting matte',
+    onclick: () => this.app.setEraseWholeArea(true) }, 'Whole area');
+  private readonly eraseControls = h('div', { class: 'erase-controls', role: 'group', 'aria-label': 'Eraser mode', hidden: true },
+    this.eraseBrush, this.eraseArea);
   private readonly workbench = h('div', { class: 'workbench' });
   private readonly rail = h('nav', { class: 'rail', 'aria-label': 'Tools' });
   private readonly compactLayout = window.matchMedia('(max-width: 900px)');
@@ -130,7 +136,7 @@ export class Workspace {
   constructor(private readonly app: App, private readonly host: WorkspaceHost) {
     this.timeline = new Timeline(app, () => host.prefs.style === 'classic');
     this.reference = new ReferencePanel(app, () => this.setReferenceVisible(false, true));
-    this.stage.append(this.canvas, this.sceneStatus);
+    this.stage.append(this.canvas, this.sceneStatus, this.eraseControls);
     this.workbench.append(this.stage, this.reference.el);
     this.el = h('div', { class: 'ws' }, this.top, h('div', { class: 'ws-main' }, this.rail, this.workbench, this.settingsScrim, this.panel), this.timeline.el);
     this.compactLayout.addEventListener('change', () => {
@@ -282,6 +288,9 @@ export class Workspace {
   private railRender(): void {
     const app = this.app;
     const tools = MODE_TOOLS[app.mode];
+    this.eraseControls.hidden = app.tool !== 'eraser' || !tools.includes('eraser');
+    this.eraseBrush.setAttribute('aria-pressed', String(!app.eraseWholeArea));
+    this.eraseArea.setAttribute('aria-pressed', String(app.eraseWholeArea));
     const view = (name: IconName, label: string, on: boolean, fn: () => void) =>
       h('button', { type: 'button', class: `tool view${on ? ' on' : ''}`, 'aria-pressed': String(on), title: label, onclick: fn }, icon(name), h('span', { class: 'tool-l' }, label));
     this.rail.replaceChildren(...[
@@ -574,7 +583,7 @@ export class Workspace {
       x.lineWidth = 4 / this.drawingZoom; x.strokeStyle = '#26242d'; x.stroke();
       x.lineWidth = 2 / this.drawingZoom; x.strokeStyle = '#68dfcf'; x.stroke();
     }
-    if (this.hover && (app.tool === 'brush' || app.tool === 'eraser' || app.tool === 'ink') && (app.mode === 'fill' || app.mode === 'check')) {
+    if (this.hover && (app.tool === 'brush' || (app.tool === 'eraser' && !app.eraseWholeArea) || app.tool === 'ink') && (app.mode === 'fill' || app.mode === 'check')) {
       x.beginPath(); x.arc(this.hover[0], this.hover[1], app.brushSize / 2, 0, Math.PI * 2); x.strokeStyle = 'rgba(43,42,46,.6)'; x.lineWidth = lw; x.stroke();
     }
   }
@@ -618,7 +627,7 @@ export class Workspace {
     const [left, top, right, bottom] = pathBounds(path);
     const center: Point = [(left + right) / 2, (top + bottom) / 2];
     const radius = Math.max(1, Math.hypot(right - left, bottom - top) / 2);
-    const angle = (shape.gradient?.kind === 'linear' ? shape.gradient.angle : 0) * Math.PI / 180;
+    const angle = (shape.gradient?.kind === 'linear' ? gradientAngle(shape.gradient) : 0) * Math.PI / 180;
     const dx = Math.cos(angle) * radius, dy = Math.sin(angle) * radius;
     const start: Point = shape.gradient?.kind === 'radial' ? [center[0], center[1] - .3 * radius] : [center[0] - dx, center[1] - dy];
     const end: Point = [center[0] + dx, center[1] + dy];
@@ -737,7 +746,12 @@ export class Workspace {
     switch (app.tool) {
       case 'fill': if (!app.fillAt(x, y)) toast('That spot is on a line or outside the drawing.'); this.drag = { kind: 'fill', ...base }; break;
       case 'lasso': this.drag = { kind: 'lasso', ...base }; break;
-      case 'brush': case 'eraser': case 'ink': this.drag = { kind: 'brush', ...base }; break;
+      case 'eraser':
+        if (app.eraseWholeArea) {
+          if (!app.eraseAreaAt(x, y)) toast('Tap inside a painted area to clear it.');
+        } else this.drag = { kind: 'brush', ...base };
+        break;
+      case 'brush': case 'ink': this.drag = { kind: 'brush', ...base }; break;
       case 'picker': { const s = app.swatchAt(x, y); if (s) { app.swatch = s; app.emit('panel'); toast(`Picked ${app.project.swatches.find((q) => q.id === s)?.name}`); } else toast('No colour there yet.'); break; }
       case 'edit': case 'corners': {
         const selected = app.tool === 'corners' && app.selected?.light === app.lightId ? app.selected : null;

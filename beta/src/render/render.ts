@@ -3,7 +3,7 @@
  * Every layer can also be drawn alone (for PNG export and the export switches).
  */
 import {
-  lightOpacity, ORIGINAL_PAINT, resolvedLightShape, supportsDirectionalEdge,
+  gradientAngle, lightOpacity, lineStyleOf, ORIGINAL_PAINT, resolvedLightShape, supportsDirectionalEdge,
   type DirectionalEdge, type Drawing, type Gradient, type Light, type Project, type ShadowSuggestion, type Shape,
 } from '../core/project';
 import { fadeOutline, pathBounds, pointFeatherOutline, posedLightPath, shiftDuringHold, traceLightPath, type LightPath } from '../core/lightpath';
@@ -82,15 +82,21 @@ function bbox(paint: Uint8Array, w: number, h: number, id: number): [number, num
   return x1 < 0 ? null : [x0, y0, x1, y1];
 }
 
-function gradientPaint(ctx: CanvasRenderingContext2D, color: string, grad: Gradient, cx: number, cy: number, r: number): CanvasGradient {
-  const angle = grad.angle * Math.PI / 180;
+function gradientPaint(ctx: CanvasRenderingContext2D, color: string, grad: Gradient, cx: number, cy: number, r: number): CanvasGradient | string {
+  if (r <= 0 || ![cx, cy, r].every(Number.isFinite)) return color;
+  const angle = gradientAngle(grad) * Math.PI / 180;
   const dx = Math.cos(angle) * r, dy = Math.sin(angle) * r;
-  const paint = grad.kind === 'radial'
-    ? ctx.createRadialGradient(cx, cy - r * 0.3, 0, cx, cy, r)
-    : ctx.createLinearGradient(cx - dx, cy - dy, cx + dx, cy + dy);
-  paint.addColorStop(0, color);
-  paint.addColorStop(1, grad.color2);
-  return paint;
+  const radial = grad.kind === 'radial';
+  const [x0, y0, x1, y1] = radial ? [cx, cy - r * 0.3, cx, cy] as const : [cx - dx, cy - dy, cx + dx, cy + dy] as const;
+  if (![x0, y0, x1, y1].every(Number.isFinite)) return color;
+  try {
+    const paint = radial ? ctx.createRadialGradient(x0, y0, 0, x1, y1, r) : ctx.createLinearGradient(x0, y0, x1, y1);
+    paint.addColorStop(0, color);
+    paint.addColorStop(1, grad.color2);
+    return paint;
+  } catch {
+    return color;
+  }
 }
 
 /** The colour layer of a drawing: each swatch painted where the paint says, gradients across the part. */
@@ -257,17 +263,34 @@ function nearestPaint(paint: Uint8Array, width: number, height: number, index: n
   return part ? nearest : -1;
 }
 
-/** Styled ink shares the original alpha. Brush marks take precedence over shot-wide colours. */
+/**
+ * Styled ink shares the original alpha. Brush marks take precedence over a part's ink colour, then
+ * the matched fill shade, then the colour for all lines. Line colour switched off keeps the drawn colour.
+ */
 export function inkLayer(p: Project, di: number, opaque = false): HTMLCanvasElement {
-  const d = p.drawings[di]!, rules = Object.entries(p.inkColors ?? {});
-  if (!opaque && !d.ink && !rules.length) return lineOf(d);
-  const signature = JSON.stringify([rules, d.ink ? p.swatches.map((s) => [s.id, s.color]) : []]);
+  const d = p.drawings[di]!, style = lineStyleOf(p), active = style.on && style.mix > 0;
+  const rules = active ? Object.entries(p.inkColors ?? {}) : [], marks = active ? d.ink : undefined, match = active && style.matchFills;
+  if (!opaque && !marks && !rules.length && !match) return lineOf(d);
+  const swatchColors = marks || match ? p.swatches.map((s) => [s.id, s.color]) : [];
+  const signature = JSON.stringify([rules, swatchColors, active && [style.matchFills, style.depth, style.mix]]);
   const cache = opaque ? inkPigmentCache : inkCache;
   const cached = cache.get(d);
   if (cached?.revision === d.rev && cached.signature === signature) return cached.canvas;
   const tints = new Map(rules.map(([part, color]) => [Number(part), hexRgb(color)]));
   const brushes = new Map(p.swatches.map((s) => [s.id, hexRgb(s.color)]));
-  const hasParts = rules.some(([part]) => part !== '0');
+  const keep = 1 - style.depth / 100, matched = new Map<number, number>();
+  const fillShade = (id: number) => {
+    let rgb = matched.get(id);
+    if (rgb === undefined) {
+      const base = brushes.get(id);
+      rgb = base === undefined || !Number.isFinite(base) ? -1 :
+        (Math.round((base >> 16) * keep) << 16) | (Math.round(((base >> 8) & 255) * keep) << 8) | Math.round((base & 255) * keep);
+      matched.set(id, rgb);
+    }
+    return rgb < 0 ? undefined : rgb;
+  };
+  const hasParts = rules.some(([part]) => part !== '0') || match;
+  const mix = style.mix / 100;
   const { data, width, height } = d.line;
   let styled: Uint8ClampedArray<ArrayBuffer> | undefined;
   for (let i = 0; i < d.paint.length; i++) {
@@ -277,14 +300,18 @@ export function inkLayer(p: Project, di: number, opaque = false): HTMLCanvasElem
       styled ??= new Uint8ClampedArray(data);
       styled[offset + 3] = 255;
     }
-    const brush = brushes.get(d.ink?.[i] ?? 0);
+    const brush = brushes.get(marks?.[i] ?? 0);
     const nearest = brush === undefined && hasParts ? nearestPaint(d.paint, width, height, i) : -1;
-    const rgb = brush ?? tints.get(d.paint[nearest] ?? 0) ?? tints.get(0);
-    if (rgb === undefined || !Number.isFinite(rgb) || rgb === ((data[offset]! << 16) | (data[offset + 1]! << 8) | data[offset + 2]!)) continue;
+    const part = d.paint[nearest] ?? 0;
+    const rgb = brush ?? tints.get(part) ?? (match && part ? fillShade(part) : undefined) ?? tints.get(0);
+    if (rgb === undefined || !Number.isFinite(rgb)) continue;
+    const r = data[offset]!, g = data[offset + 1]!, b = data[offset + 2]!;
+    const nr = Math.round(r + ((rgb >> 16) - r) * mix), ng = Math.round(g + (((rgb >> 8) & 255) - g) * mix), nb = Math.round(b + ((rgb & 255) - b) * mix);
+    if (nr === r && ng === g && nb === b) continue;
     styled ??= new Uint8ClampedArray(data);
-    styled[offset] = rgb >> 16;
-    styled[offset + 1] = (rgb >> 8) & 255;
-    styled[offset + 2] = rgb & 255;
+    styled[offset] = nr;
+    styled[offset + 1] = ng;
+    styled[offset + 2] = nb;
   }
   const canvas = styled ? makeCanvas(width, height) : lineOf(d);
   if (styled) canvas.getContext('2d')!.putImageData(new ImageData(styled, width, height), 0, 0);
@@ -489,7 +516,7 @@ function drawShape(c: HTMLCanvasElement, s: Shape, ei: number, color: string, pr
     ctx.globalCompositeOperation = 'source-over';
   } else if (!directional) soften(canvas, s.soft);
   const grad = s.gradient;
-  if (!s.remove && grad && Number.isFinite(grad.angle) && /^#[\da-f]{6}$/i.test(grad.color2)) {
+  if (!s.remove && grad && /^#[\da-f]{6}$/i.test(grad.color2)) {
     const [left, top, right, bottom] = pathBounds(path);
     const r = Math.max(1, Math.hypot(right - left, bottom - top) / 2);
     const ctx = canvas.getContext('2d')!;

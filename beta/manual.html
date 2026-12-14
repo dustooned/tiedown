@@ -41,7 +41,8 @@
           <a href="#send"><span data-art="sendStep"></span>5 Send</a>
         </div>
         <div class="tip"><b>New here?</b> Press <em>Try the sample</em> on the home screen. It opens a short head turn so you can try every step before using your own shot. The <span data-icon="tour"></span> compass button replays the tour.</div>
-        <p><b>Projects on Home.</b> Use <em>Import project</em> to bring in a <code>.tiedown</code>, a <code>.2dope</code>, or a picture sequence. Each import adds its own copy to <em>Projects</em> in this browser. Open any saved project from its card or choose <em>Export .tiedown</em> to download an editable copy without opening the shot.</p>
+        <p><b>Projects on Home.</b> Use <em>New folder</em> to group shots. Drag a saved project onto a folder card or back to the <em>Projects</em> breadcrumb. The <em>Move</em> button on each card gives you the same choices on touch screens and with the keyboard. Removing a folder moves its contents back to Projects.</p>
+        <p>Use <em>Import files</em> or drop files on Home to add them to the folder you’re viewing. Dropping files on a folder card sends them directly into that folder. You can select several <code>.tiedown</code> or <code>.2dope</code> projects together, import a ZIP of projects, or bring in a picture sequence as a shot. Files stay in this browser. Choose <em>Export .tiedown</em> on a card to download an editable copy.</p>
 
         <h2 id="open"><span data-icon="open"></span> 1 Open</h2>
         <span data-art="openStep"></span>
@@ -70,9 +71,10 @@
           <tr><td><span data-icon="fill"></span> Fill</td><td><kbd>F</kbd></td><td>Most of the work. Click or drag.</td></tr>
           <tr><td><span data-icon="lasso"></span> Lasso</td><td><kbd>L</kbd></td><td>Areas with no closed line, such as a cheek blush. Hold <kbd>Alt</kbd> to clear instead.</td></tr>
           <tr><td><span data-icon="brush"></span> Brush</td><td><kbd>B</kbd></td><td>Touch-ups. Hard edge, no pressure fade, so flats stay solid.</td></tr>
-          <tr><td><span data-icon="eraser"></span> Eraser</td><td><kbd>E</kbd></td><td>Removes colour only. Your line is never erased.</td></tr>
+          <tr><td><span data-icon="eraser"></span> Eraser</td><td><kbd>E</kbd></td><td>Use Brush for touch-ups or Whole area to clear a fill and its lighting matte.</td></tr>
           <tr><td><span data-icon="picker"></span> Pick</td><td><kbd>I</kbd></td><td>Take the swatch under the cursor.</td></tr>
         </table>
+        <p>In Fill or Check, select Eraser, choose <em>Whole area</em> above the canvas, and tap inside the colour to clear it on the current drawing. This also clears its lighting matte. Undo restores both, and you can refill the area using the existing line art.</p>
         <p><b>Leaks.</b> If colour runs out through a small break in the line, open <em>More fill settings</em> and raise <em>Close gaps up to</em>. The gap is closed for the fill only; your line stays as it is.</p>
 
         <h3 id="swatches">Swatches and parts</h3>
@@ -89,7 +91,8 @@
         <p>Fill one drawing, then press <em>Repeat fills on later drawings</em>. TieDown looks for the same parts on following drawings. Running Repeat again revises its own fills and preserves hand edits, erasures and approved drawings. Check compares against your last approved drawing, using the starting drawing until there is an approval.</p>
         <p>Projects saved before TieDown began tracking hand edits keep their existing paint. If you need an old empty area to stay clear, run the eraser over it once before repeating fills.</p>
         <h3 id="ink">Colouring line art</h3>
-        <p>Use <em>Ink brush</em> (<kbd>K</kbd>) to paint the existing lines with the selected swatch. Hold <kbd>Alt</kbd> to remove a brush mark. In <em>Ink colour</em>, choose a part or <em>All lines</em> and turn on <em>Colour this ink across the shot</em>. Part colours follow the same fill swatch on each drawing.</p>
+        <p>Use <em>Ink brush</em> (<kbd>K</kbd>) to paint the existing lines with the selected swatch. Hold <kbd>Alt</kbd> to remove a brush mark. In <em>Line colour</em>, choose a part or <em>All lines</em> under <em>Colour for</em> and give it a colour. Part colours follow the same fill swatch on each drawing.</p>
+        <p>Turn on <em>Match lines to fills</em> to give every line a darker shade of the fill beside it, and set how dark with <em>Darker than fill</em>. <em>Strength</em> blends the new colour with the drawn one. Brush marks win over a part colour, a part colour wins over the matched fill, and the colour for all lines fills in the rest. Turn off <em>Colour lines</em> to see the drawn colours again; your settings and brush marks stay saved.</p>
 
         <h2 id="check"><span data-icon="check"></span> 3 Check</h2>
         <span data-art="checkStep"></span>
@@ -119,7 +122,7 @@
         <h3 id="shapes">Shapes and parts</h3>
         <p>Choose a light and the part it stays inside (<em>Stays inside</em>). Drag with <kbd>C</kbd> for a circle or <kbd>R</kbd> for a square. With <kbd>P</kbd>, tap for a sharp corner or drag as you place a point to make a curve. Choose a limit of 4, 6, 8 or 12 points. Tap <em>Finish</em>, tap the first point again, or press <kbd>Enter</kbd> after placing at least three points. Use <em>Remove last point</em> or <kbd>Backspace</kbd> before closing.</p>
         <p>The shape is clipped to its part, so a shadow on the face stays off the collar even when the outline crosses the line. Choose <em>Cut away</em> before drawing to make a shape that removes light.</p>
-        <p>Turn on <em>Affect ink</em> for a light to shade the existing strokes where that light reaches them. For a visible darkening, tint pure-black ink first with <em>Ink colour</em> in Fill. The Line and Combined PNG sequences and the returned 2Dope raster Line include ink lighting.</p>
+        <p>Turn on <em>Affect ink</em> for a light to shade the existing strokes where that light reaches them. For a visible darkening, tint pure-black ink first with <em>Line colour</em> in Fill. The Line and Combined PNG sequences and the returned 2Dope raster Line include ink lighting.</p>
         <p><b>Snap to line.</b> With Points or Corners, a teal ring shows where a nearby drawn line will catch the corner. Hold <kbd>Alt</kbd> or <kbd>Option</kbd> for free placement on a computer, or turn off <em>Snap to line</em> in Light on any device.</p>
         <p>Each shape has its own <b>edge softness</b> (0 is a hard cel edge) and <b>strength</b>. The light itself has an overall strength and colour.</p>
         <p>Use <em>Part view</em> under Compare to see the selected part in white. In <em>Shadow tones and fill</em>, choose <em>By swatch</em> to set a shadow tone for the selected part or generate tones for the whole palette. <em>Shadow fill</em> lifts shadows toward the base colour. Save and load reusable colour presets in <em>Light appearance</em>, where you can also change how the light blends.</p>
@@ -145,6 +148,8 @@
         <p>Press <em>Save project</em> (<kbd>Ctrl</kbd>+<kbd>S</kbd>) or use <em>Export .tiedown</em> on Home to download an editable copy. TieDown saves changes to this browser every minute and when you return Home. Keep your original <code>.2dope</code> file for sending the shot back to 2Dope.</p>
         <p>Projects with curved light points need a TieDown version that supports curves. Older <code>.tiedown</code> files open with the outlines and lighting they were saved with.</p>
         <p><b>Back to 2Dope.</b> The returned copy holds Line, Color and the light passes over the whole imported layer. When Lit side uses Soft Light and Color is enabled, TieDown bakes that pass into Color. Set <em>Preview format</em> to 2Dope to inspect the returned passes. The export switches also control which lights are baked into raster ink. If you reopened a TieDown project, choose the original <code>.2dope</code> when prompted.</p>
+        <p><b>New 2Dope project.</b> Shots that started as pictures, video or the sample get <em>New 2Dope project (.2dope)</em> instead. It makes a fresh 2Dope shot with Line, Color and each light pass on its own layer, with the same holds as the TieDown timeline. A Soft Light Lit side stays on its own layer above Color.</p>
+        <p><b>Send all project layers to 2Dope.</b> In a TieDown project with multiple editable layers, use this to download one 2Dope copy containing all your edited layers in their original scene order. The Send switches apply to each layer, and the copy keeps the rest of the original scene.</p>
         <p>Use <em>Add to or update a returned 2Dope copy</em> to keep the surrounding layers and edits from a previous export. The new download can add lighting for another character or replace this character’s TieDown layer. Replaced precomps stay in the project bin.</p>
         <p><b>MP4 and GIF.</b> Video and GIF export flatten the selected layers onto white for the chosen range. GIF fits within 480 pixels and uses a reduced palette. MP4 preserves the shot speed and may pad an odd dimension by one pixel for encoding.</p>
         <p><b>More export formats.</b> PSD and OpenRaster export the current frame with its selected layers and a merged preview. Sprite sheet export packages the selected range as transparent PNG sheets with a <code>frames.json</code> file listing the frame rectangles in order.</p>

@@ -13,8 +13,8 @@ import { automaticShadowTone, hexRgb, pixelRgb } from '../core/paint';
 import { lightingSpill, paintSpecks, type PixelReport } from '../core/pixel-check';
 import { samePixels } from '../core/sequence';
 import {
-  circlePoints, exposureAt, exposureStarts, holdProgress, holdsLocked, lightOpacity, movesInHold, nextSwatchId, ORIGINAL_PAINT, setKey, squarePoints, swatchName, totalFrames,
-  type DirectionalEdge, type FillReview, type Gradient, type Key, type LightId, type LightTexture, type PaintLook, type Project, type ReferenceImage, type Seed, type ShadowSettings, type ShadowSuggestion, type Shape, type Swatch,
+  circlePoints, exposureAt, exposureStarts, holdProgress, holdsLocked, lightOpacity, lineStyleOf, movesInHold, nextSwatchId, ORIGINAL_PAINT, setKey, squarePoints, swatchName, totalFrames,
+  type DirectionalEdge, type FillReview, type Gradient, type Key, type LightId, type LightTexture, type LineStyle, type PaintLook, type Project, type ReferenceImage, type Seed, type ShadowSettings, type ShadowSuggestion, type Shape, type Swatch,
 } from '../core/project';
 import { canCarryShadow, proposedLightPath, shadowSuggestionApplies, trackedLight, trackedPose, warpShadows } from '../core/shadow-transfer';
 import { DEFAULT_FILL, fillFrom, polygonMask, prepareFill, type FillMap, type FillOptions } from '../fill/fill';
@@ -68,6 +68,7 @@ export class App {
   shape: number | null = null;
   newRemove = false;
   lassoErase = false;
+  eraseWholeArea = false;
   brushSize = 12;
   fillOpts: FillOptions = { ...DEFAULT_FILL };
   view: View = { onion: false, grey: false, partView: false, unlit: false, scene: false };
@@ -97,6 +98,7 @@ export class App {
     this.swatch = p.swatches[0]?.id ?? 1;
     this.inkPart = 0;
     this.lassoErase = false;
+    this.eraseWholeArea = false;
     this.view.scene = !!p.scene?.still;
     this.sceneContextOn = false;
     this.exportPreview = 'png';
@@ -123,6 +125,12 @@ export class App {
     this.emit('all');
   }
   setTool(t: Tool, subtract = false): void { this.tool = t; this.lassoErase = subtract; this.emit('panel'); this.emit('canvas'); }
+
+  setEraseWholeArea(on: boolean): void {
+    this.eraseWholeArea = on;
+    this.emit('panel');
+    this.emit('canvas');
+  }
 
   setFrame(f: number): void {
     const n = Math.max(1, Math.min(this.frames, Math.round(f)));
@@ -244,6 +252,31 @@ export class App {
     return true;
   }
 
+  /** Clear the clicked fill and its lighting matte on this drawing. */
+  eraseAreaAt(x: number, y: number): boolean {
+    const p = this.project, di = this.di;
+    if (!p) return false;
+    const sx = Math.floor(x), sy = Math.floor(y);
+    if (sx < 0 || sy < 0 || sx >= p.width || sy >= p.height) return false;
+    const d = p.drawings[di]!, anchor = sy * p.width + sx, code = d.paint[anchor];
+    if (!code) return false;
+    // Unmapped imported colours share a paint byte, so also match their actual pigment.
+    const original = code === ORIGINAL_PAINT ? d.sourceFill?.image.data : undefined;
+    const rgb = original ? pixelRgb(original, anchor * 4) : undefined;
+    const r = fillFrom(this.mapFor(di), sx, sy, false, (i) =>
+      d.paint[i] === code && (!original || pixelRgb(original, i * 4) === rgb));
+    if (!r) return false;
+    const pixels = new Int32Array(r.count);
+    let count = 0;
+    for (let yy = r.y0; yy <= r.y1; yy++) for (let xx = r.x0; xx <= r.x1; xx++) {
+      const i = yy * p.width + xx;
+      if (r.mask[i]) pixels[count++] = i;
+    }
+    this.paintPixels(di, pixels, 0, 'Erase area');
+    this.emit('panel');
+    return true;
+  }
+
   /** Paint inside a loop: Shift adds the current swatch, Alt clears. */
   lassoFill(pts: [number, number][], clearIt: boolean, selectedOnly = false): void {
     const p = this.project;
@@ -314,6 +347,23 @@ export class App {
     };
     apply(color);
     this.history.push({ label: 'Ink colour', undo: () => apply(before), redo: () => apply(color) });
+  }
+
+  private lineStyleStart: { before: LineStyle | undefined } | null = null;
+
+  /** Change the shot's line colouring. Pass record = false while a slider moves, then call again with true. */
+  setLineStyle(change: Partial<LineStyle>, record = true): void {
+    const p = this.project!;
+    this.lineStyleStart ??= { before: p.lineStyle && { ...p.lineStyle } };
+    p.lineStyle = { ...lineStyleOf(p), ...change };
+    this.touch();
+    if (!record) return;
+    const { before } = this.lineStyleStart, after = { ...p.lineStyle };
+    this.lineStyleStart = null;
+    if (JSON.stringify(before ?? null) === JSON.stringify(after)) return;
+    const apply = (value: LineStyle | undefined) => { p.lineStyle = value && { ...value }; this.touch(); this.emit('panel'); };
+    this.emit('panel');
+    this.history.push({ label: 'Line colour', undo: () => apply(before), redo: () => apply(after) });
   }
 
   /** Pick an existing swatch, or make one from preserved paint that has no swatch yet. */
