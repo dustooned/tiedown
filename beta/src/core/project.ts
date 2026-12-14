@@ -7,6 +7,7 @@
  */
 
 export interface Gradient { kind: 'linear' | 'radial'; color2: string; angle: number }
+export interface PaintLook { color: string; grad: Gradient | null }
 
 export interface Swatch {
   /** 1..255. 0 in paint means "not painted". */
@@ -16,6 +17,7 @@ export interface Swatch {
   grad: Gradient | null;
   /** Original 2Dope RGB for an imported swatch, independent of later palette edits. */
   sourceRgb?: number;
+  shadowColor?: string;
 }
 
 /** In drawings with sourceFill, this paint byte keeps the original RGBA pixel directly. */
@@ -25,12 +27,18 @@ export interface Drawing {
   id: string;
   /** The student's line art, RGBA. Read only. */
   line: ImageData;
+  /** Original raster plane when the working line also includes rendered 2Dope vectors. */
+  rasterLine?: ImageData;
   /** 0 = empty, otherwise a swatch or ORIGINAL_PAINT when this drawing has sourceFill. */
   paint: Uint8Array;
   /** Packed marks for hand edits and Repeat Fills, including erasures. */
   paintOwners?: Uint8Array;
   /** Swatch IDs brushed onto the existing ink on this drawing, with 0 for no override. */
   ink?: Uint8Array;
+  /** Local colour and gradient overrides keyed by swatch ID. */
+  paintLooks?: Record<number, PaintLook>;
+  /** Inward feather in pixels, keyed by swatch ID. */
+  matteFeather?: Record<number, number>;
   /** Original 2Dope paint. Keep the PNG bytes for saves and lossless export. */
   sourceFill?: { image: ImageData; png: Blob };
   /** Bumped on every paint change (caches key on it). */
@@ -40,7 +48,8 @@ export interface Drawing {
 /** One drawing shown for `length` frames (a hold). */
 export interface Exposure { drawing: number; length: number }
 
-export type LightId = 'lit' | 'shadow' | 'ambient' | 'rim' | 'bounce' | 'occlusion' | 'highlight';
+export type LightId = 'lit' | 'shadow' | 'ambient' | 'rim' | 'bounce' | 'occlusion' | 'highlight' | 'transmission';
+export interface ShadowSettings { mode: 'single' | 'swatch'; fill: number }
 
 export interface Light {
   id: LightId;
@@ -53,6 +62,7 @@ export interface Light {
   blend: GlobalCompositeOperation;
   /** Apply this pass to the raster ink as well as the flat paint. */
   affectInk?: boolean;
+  shadowOnly?: boolean;
   /** Lit side covers every painted part; the others are drawn shapes. */
   covers: boolean;
   /** Shown under "More lights". */
@@ -79,6 +89,13 @@ export interface DirectionalEdge {
   softness: number;
 }
 
+export interface LightTexture {
+  name: string;
+  first: number;
+  strength: number;
+  masks: ImageData[];
+}
+
 export interface Shape {
   id: number;
   light: LightId;
@@ -88,6 +105,14 @@ export interface Shape {
   pts: [number, number][];
   /** Edge softness in pixels, 0 = hard. */
   soft: number;
+  /** Find the same part on later drawings between manual keys. */
+  tracking?: boolean;
+  pointFeather?: Record<number, number>;
+  angleSource?: number;
+  softnessSource?: number;
+  /** Translation at the last frame of a hold, indexed by exposure. */
+  holdMotion?: Record<number, readonly [number, number]>;
+  texture?: LightTexture;
   directionalEdge?: DirectionalEdge;
   /** Two colours across the posed shape, starting with the light's colour. */
   gradient?: Gradient;
@@ -100,6 +125,34 @@ export interface Shape {
 
 export function supportsDirectionalEdge(shape: Shape): boolean {
   return shape.light === 'shadow' && !shape.remove && shape.part > 0;
+}
+
+export function hasShapeAngle(shape: Shape): boolean {
+  return (supportsDirectionalEdge(shape) && !!shape.directionalEdge?.on) || shape.gradient?.kind === 'linear';
+}
+
+export function resolvedLightShape(p: Project, shape: Shape): Shape {
+  if (!shape.angleSource && !shape.softnessSource) return shape;
+  const link = (key: 'angleSource' | 'softnessSource') => {
+    const path = [shape];
+    let current = shape;
+    while (current[key] !== undefined) {
+      const linked = p.shapes.find((s) => s.id === current[key]);
+      if (!linked || path.includes(linked) || (key === 'angleSource' && !hasShapeAngle(linked))) break;
+      path.push(linked);
+      current = linked;
+    }
+    return { current, reversed: path.length % 2 === 0 };
+  };
+  const angle = link('angleSource'), softness = link('softnessSource').current;
+  const direction = (s: Shape) => supportsDirectionalEdge(s) && s.directionalEdge?.on ? s.directionalEdge : undefined;
+  const degrees = ((direction(angle.current)?.angle ?? angle.current.gradient?.angle ?? 0) + (angle.reversed ? 180 : 0)) % 360;
+  const soft = direction(softness)?.softness ?? softness.soft;
+  const edge = shape.directionalEdge, grad = shape.gradient;
+  return { ...shape, soft: shape.softnessSource ? soft : shape.soft,
+    directionalEdge: edge && { ...edge, softness: shape.softnessSource ? soft : edge.softness,
+      angle: angle.current !== shape && direction(shape) ? degrees : edge.angle },
+    gradient: grad && { ...grad, angle: angle.current !== shape && !direction(shape) ? degrees : grad.angle } };
 }
 
 /** A fill the student made, kept so it can be repeated on later drawings. */
@@ -126,6 +179,12 @@ export interface ReferenceImage {
   image: Blob;
 }
 
+export interface LayerDraft {
+  id: string;
+  name: string;
+  archive: Blob;
+}
+
 export interface Project {
   name: string;
   width: number;
@@ -135,6 +194,7 @@ export interface Project {
   exposures: Exposure[];
   swatches: Swatch[];
   lights: Light[];
+  shadowSettings?: ShadowSettings;
   shapes: Shape[];
   shadowSuggestions?: ShadowSuggestion[];
   /** Signatures of lighting changes reviewed as intentional. */
@@ -143,6 +203,11 @@ export interface Project {
   inkColors?: Record<number, string>;
   /** An independent viewing and color-sampling image, excluded from artwork exports. */
   reference?: ReferenceImage;
+  /** A preview backdrop behind the drawing in Fill and Light. */
+  scene?: { color?: string; still?: ReferenceImage };
+  /** Inactive character layers kept as editable project data in the same archive. */
+  layerDrafts?: LayerDraft[];
+  layerSceneName?: string;
   /** Fills made on each drawing, by drawing index. */
   seeds: Record<number, Seed[]>;
   /** Drawings that need a look, by drawing index, with the reason. */
@@ -158,9 +223,13 @@ export interface Project {
     name: string;
     note?: string;
     /** Original 2Dope layer and its first imported frame (zero-based in the main comp). */
-    twoDope?: { layerId: string; firstFrame: number; archiveKey?: string };
+    twoDope?: { layerId: string; layerName?: string; firstFrame: number; archiveKey?: string };
   };
   nextShape: number;
+}
+
+export function lightOpacity(p: Project, light: Light): number {
+  return light.id === 'shadow' ? light.strength * (1 - (p.shadowSettings?.fill ?? 0) / 100) : light.strength;
 }
 
 export function holdsLocked(p: Project): boolean {
@@ -178,6 +247,7 @@ export function defaultLights(): Light[] {
     { id: 'bounce', name: 'Bounce', color: '#ef9f27', strength: 35, on: false, blend: 'screen', covers: false, more: false },
     { id: 'occlusion', name: 'Occlusion', color: '#26215c', strength: 40, on: false, blend: 'multiply', covers: false, more: true },
     { id: 'highlight', name: 'Highlight', color: '#ffffff', strength: 70, on: false, blend: 'screen', covers: false, more: true },
+    { id: 'transmission', name: 'Transmission', color: '#f18771', strength: 40, on: false, blend: 'screen', covers: false, more: true, shadowOnly: true },
   ];
 }
 
@@ -218,6 +288,17 @@ export function exposureAt(p: Project, frame: number): number {
     f += len;
   }
   return Math.max(0, p.exposures.length - 1);
+}
+
+export function movesInHold(p: Project, exposure: number, light?: LightId): boolean {
+  const followsShadow = light === 'transmission' && p.lights.find((l) => l.id === light)?.shadowOnly;
+  return p.exposures[exposure]!.length > 1 && p.shapes.some((s) =>
+    (!light || s.light === light || (followsShadow && s.light === 'shadow')) && s.holdMotion?.[exposure]?.some(Boolean));
+}
+
+export function holdProgress(p: Project, exposure: number, frame: number, start?: number): number {
+  if (!movesInHold(p, exposure)) return 0;
+  return Math.max(0, Math.min(1, (frame - (start ?? exposureStarts(p)[exposure]!)) / (p.exposures[exposure]!.length - 1)));
 }
 
 /** Where a shape sits on an exposure: keys interpolate between drawings, and hold before the first and after the last. */

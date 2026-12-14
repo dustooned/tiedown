@@ -2,23 +2,31 @@
  * The side panel: what you can set in the current mode, in plain words, with a short "how" card
  * at the bottom that teaches the step. Everything advanced sits under a "More" fold.
  */
-import { holdsLocked, supportsDirectionalEdge, swatchName, type DirectionalEdge, type Gradient, type LightId, type ShadowSuggestion, type Shape } from '../core/project';
+import { hasShapeAngle, holdsLocked, resolvedLightShape, supportsDirectionalEdge, swatchName, type DirectionalEdge, type Gradient, type LightId, type ShadowSuggestion, type Shape } from '../core/project';
 import { canCarryShadow, shadowSuggestionApplies } from '../core/shadow-transfer';
+import { naturalCompare } from '../core/sequence';
 import { exportPngLayers, download } from '../io/exportpng';
-import { checkPreview, compareShadow } from '../render/render';
+import { exportMp4 } from '../io/video';
+import { checkPreview, compareShadow, makeCanvas } from '../render/render';
 import type { App, Mode, PixelFinding } from './app';
 import { art, type ArtName } from './art';
 import { ask, busy } from './dialog';
 import { h, toast } from './dom';
 import { icon, type IconName } from './icons';
 import { reviewLighting, type LocateFinding } from './lighting-review';
+import { readBitmap } from './reference';
 import type { Prefs } from './prefs';
 
 export interface PanelHost {
   open(): void;
+  openAnotherLayer(): void;
+  refreshSource(): void;
+  toggleSceneContext?(): void;
+  switchLayer?(): void;
   sample(): void;
   save(): void;
   sendToTwoDope(): void;
+  updateReturnedShot(): void;
   prefs: Prefs;
   setPrefs(p: Partial<Prefs>): void;
 }
@@ -55,19 +63,36 @@ function brushSizeControl(app: App): HTMLElement | null {
     slider('Brush size', app.brushSize, 1, 80, (v) => { app.brushSize = v; }, ' px') : null;
 }
 
-export function renderPanel(app: App, host: PanelHost, pointControls: HTMLElement | null, locatePixel: LocateFinding): HTMLElement {
+function sceneControls(app: App, host: PanelHost): HTMLElement {
   const p = app.project!;
+  const picker = h('input', { type: 'file', accept: 'image/png,image/jpeg,image/webp', hidden: true, 'aria-label': 'Background still' });
+  picker.onchange = async () => {
+    const image = picker.files?.[0];
+    if (!image) return;
+    try {
+      (await readBitmap(image)).close();
+      if (app.project === p) app.setSceneStill({ image, name: image.name });
+    } catch (error) { toast((error as Error).message); }
+  };
+  return fold('Scene background',
+    p.source.twoDope?.archiveKey && host.toggleSceneContext ?
+      toggle('Show live 2Dope scene', app.sceneContextOn, host.toggleSceneContext) : null,
+    p.scene ? toggle('Show background', app.view.scene, (value) => { app.view.scene = value; app.emit('canvas'); }) : null,
+    picker, h('div', { class: 'row' }, btn(p.scene?.still ? 'Replace still' : 'Choose still', () => picker.click(), 'image'),
+      p.scene?.still ? btn('Remove still', () => app.setSceneStill(), 'trash') : null));
+}
+
+export function renderPanel(app: App, host: PanelHost, pointControls: HTMLElement | null, locatePixel: LocateFinding): HTMLElement {
   const body = h('div', { class: 'pnl-body' });
   switch (app.mode) {
     case 'open': body.append(...openPanel(app, host)); break;
-    case 'fill': body.append(...fillPanel(app)); break;
+    case 'fill': body.append(...fillPanel(app, host)); break;
     case 'check': body.append(...checkPanel(app, locatePixel)); break;
     case 'light': body.append(...lightPanel(app, host, pointControls)); break;
     case 'send': body.append(...sendPanel(app, host)); break;
   }
   const hint = HINTS[app.mode];
-  body.append(h('aside', { class: 'hint-card' }, art(hint.art, 'hint-art'), h('div', {}, h('h4', {}, hint.title), h('p', {}, hint.text))));
-  void p;
+  if (host.prefs.hints) body.append(h('aside', { class: 'hint-card' }, art(hint.art, 'hint-art'), h('div', {}, h('h4', {}, hint.title), h('p', {}, hint.text))));
   return body;
 }
 
@@ -98,14 +123,19 @@ function openPanel(app: App, host: PanelHost): Node[] {
       h('div', { class: 'chips' }, ...(['paper', 'white', 'grey', 'dark', 'none'] as const).map((b) =>
         h('button', { type: 'button', class: `chip${host.prefs.background === b ? ' on' : ''}`, 'aria-pressed': String(host.prefs.background === b), onclick: () => host.setPrefs({ background: b }) }, b === 'none' ? 'See-through' : b[0]!.toUpperCase() + b.slice(1)))),
     ),
-    section('Start over', h('div', { class: 'row' }, btn('Open another', host.open, 'open'), btn('Sample', host.sample, 'image'))),
+    section('Start over', h('div', { class: 'row' }, btn('Open another', host.open, 'open'), btn('Sample', host.sample, 'image')),
+      p.source.twoDope ? h('div', { class: 'row' }, btn('Open another 2Dope layer', host.openAnotherLayer, 'open'),
+        btn('Refresh source', host.refreshSource, 'open')) : null),
+    fold('Customize workspace', toggle('Settings on the left', host.prefs.panelLeft, (panelLeft) => host.setPrefs({ panelLeft })),
+      toggle('Tool labels in Simple and Classic', host.prefs.labels, (labels) => host.setPrefs({ labels })),
+      toggle('Step tips', host.prefs.hints, (hints) => host.setPrefs({ hints }))),
     h('p', { class: 'muted small' }, `This computer: ${app.device.profile === 'lite' ? 'Lite' : 'Full'} (${app.device.reason}).`),
   ];
 }
 
 // ---- Fill
 
-function fillPanel(app: App): Node[] {
+function fillPanel(app: App, host: PanelHost): Node[] {
   const p = app.project!;
   const list = h('div', { class: 'swatches', role: 'radiogroup', 'aria-label': 'Swatches' });
   p.swatches.forEach((s, i) => {
@@ -132,11 +162,13 @@ function fillPanel(app: App): Node[] {
         slider('Angle', s.grad.angle, 0, 360, (v) => app.editSwatch(s.id, { grad: { ...s.grad!, angle: v } }, false), '°')));
     }
   });
-  const seeds = app.activeFillSeeds(app.di).length;
+  const seeds = app.activeFillSeeds(app.di).length, drawingLook = drawingSwatchControls(app);
   return [
     section('Swatches', list, h('div', { class: 'row' }, btn('New swatch', () => app.addSwatch('#9fd4c9'), 'plus')),
       h('p', { class: 'muted small' }, 'Change a swatch and every drawing that uses it changes too. Swatches are also the parts that light can stay inside.')),
+    ...(drawingLook ? [drawingLook, matteControls(app)] : []),
     inkControls(app),
+    sceneControls(app, host),
     section('Next drawings',
       h('p', { class: 'muted' }, seeds ? `${seeds} fill${seeds > 1 ? 's' : ''} on this drawing can be repeated on the drawings after it.` : 'Fill this drawing first, then repeat it on the rest.'),
       btn('Repeat fills on later drawings', () => {
@@ -158,6 +190,44 @@ function fillPanel(app: App): Node[] {
       slider('Line strength that stops fill', app.fillOpts.threshold, 4, 200, (v) => app.setFillOptions({ threshold: v })),
       h('p', { class: 'muted small' }, 'Raise "close gaps" if colour leaks through a small break in the line. TieDown closes it for the fill only; your line is not changed.')),
   ];
+}
+
+function matteControls(app: App): HTMLElement {
+  const p = app.project!, d = p.drawings[app.di]!;
+  const amount = h('input', { type: 'number', value: d.matteFeather?.[app.swatch] ?? 0, min: 0, max: 8, 'aria-label': 'Matte feather' });
+  amount.onchange = () => { if (amount.value !== '') app.setMatteFeather(Number(amount.value)); };
+  return fold('Edit matte', h('p', { class: 'muted small' }, `${swatchName(p, app.swatch)} on drawing ${app.di + 1}${app.tool === 'lasso' && app.lassoErase ? ' · Subtract' : ''}`),
+    h('div', { class: 'row' }, btn('Add with lasso', () => app.setTool('lasso'), 'plus'),
+      btn('Subtract with lasso', () => app.setTool('lasso', true), 'minus')),
+    h('div', { class: 'row' }, btn('Grow 1 px', () => app.resizeMatte(true), 'plus'), btn('Shrink 1 px', () => app.resizeMatte(false), 'minus')),
+    h('label', { class: 'field' }, h('span', {}, 'Feather inward (px)'), amount));
+}
+
+function drawingSwatchControls(app: App): HTMLElement | null {
+  const p = app.project!, di = app.di, swatch = p.swatches.find((s) => s.id === app.swatch);
+  if (!swatch) return null;
+  const local = p.drawings[di]!.paintLooks?.[swatch.id];
+  const set = (look?: { color: string; grad: Gradient | null }) => app.setDrawingLook(di, swatch.id, look);
+  const enable = toggle(`${swatch.name} on drawing ${di + 1}`, !!local, (on) => set(on ? { color: swatch.color, grad: swatch.grad } : undefined));
+  if (!local) return fold('This drawing only', enable);
+  const color = h('input', { type: 'color', value: local.color, 'aria-label': 'Drawing colour' });
+  color.onchange = () => set({ ...local, color: color.value });
+  const grad = local.grad;
+  const end = h('input', { type: 'color', value: grad?.color2, 'aria-label': 'Drawing gradient end' });
+  const angle = h('input', { type: 'number', value: grad?.angle, min: 0, max: 359, 'aria-label': 'Drawing gradient angle' });
+  if (grad) {
+    end.onchange = () => set({ ...local, grad: { ...grad, color2: end.value } });
+    angle.onchange = () => { if (angle.value !== '') set({ ...local, grad: { ...grad, angle: Math.min(359, Math.max(0, Number(angle.value))) } }); };
+  }
+  return fold('This drawing only', enable, h('label', { class: 'field' }, h('span', {}, 'Drawing colour'), color),
+    toggle('Drawing gradient', !!grad, (on) => set({ ...local, grad: on ? { kind: 'linear', color2: shade(local.color), angle: 90 } : null })),
+    grad ? h('div', { class: 'sw-grad' }, h('span', {}, 'to'), end,
+      h('select', { 'aria-label': 'Drawing gradient shape', onchange: (event: Event) => {
+        const kind = (event.target as HTMLSelectElement).value === 'radial' ? 'radial' : 'linear';
+        set({ ...local, grad: { ...grad, kind } });
+      } }, h('option', { value: 'linear', selected: grad.kind === 'linear' }, 'Straight'),
+      h('option', { value: 'radial', selected: grad.kind === 'radial' }, 'Round')),
+      grad.kind === 'linear' ? angle : null) : null);
 }
 
 function inkControls(app: App): HTMLElement {
@@ -211,6 +281,12 @@ function checkPanel(app: App, locatePixel: LocateFinding): Node[] {
           void ask('Compare fills', body, [{ label: 'Back to drawing', value: true, primary: true }], false, 'check-dialog');
         }, 'compare') : null)),
     ...shadowCheck(app),
+    app.pixelScan?.tracking.length ? fold(`Tracking gaps (${app.pixelScan.tracking.length})`,
+      ...app.pixelScan.tracking.slice(0, 100).map(({ shape, exposure, frame }) => btn(`Frame ${frame} · ${swatchName(p, shape.part)} · Shape ${shape.id}`, () => {
+        app.lightId = shape.light; app.shape = shape.id; app.part = shape.part;
+        app.gotoExposure(exposure); app.setMode('light'); app.setTool('edit');
+      }, 'flag')),
+      app.pixelScan.tracking.length > 100 ? h('p', { class: 'muted small' }, 'Showing the earliest 100 gaps. Add keys and scan again to update the list.') : null) : h('div', { hidden: true }),
     section(`Flags (${flagged.length})`, flagged.length ? list : h('p', { class: 'muted' }, 'Nothing flagged. Play the shot to check by eye too.'),
       empty.length ? h('p', { class: 'muted small' }, `${empty.length} drawing${empty.length > 1 ? 's have' : ' has'} no colour yet: ${empty.slice(0, 8).map((d) => d + 1).join(', ')}${empty.length > 8 ? '…' : ''}.`) : null),
     section('Ways to look',
@@ -321,12 +397,13 @@ function shapeGradientControls(app: App, shape: Shape, color: string): HTMLEleme
       app.commitShapeGradient(shape, { ...grad, kind });
     } }, h('option', { value: 'linear', selected: grad.kind === 'linear' }, 'Straight'),
     h('option', { value: 'radial', selected: grad.kind === 'radial' }, 'Round')),
-    grad.kind === 'linear' ? angle : null));
+    grad.kind === 'linear' && !(shape.angleSource && !shape.directionalEdge?.on) ? angle : null));
 }
 
 function shapeEdgeControls(app: App, shape: Shape): HTMLElement {
   const standard = () => slider('Edge softness', shape.soft, 0, 60, (v) => app.editShape(shape, { soft: v }), ' px');
-  if (!supportsDirectionalEdge(shape)) return standard();
+  const softness = () => shape.softnessSource ? h('p', { class: 'muted small' }, `Linked softness · ${resolvedLightShape(app.project!, shape).soft} px`) : standard();
+  if (!supportsDirectionalEdge(shape)) return softness();
   const edge = shape.directionalEdge ?? { on: false, angle: 0, distance: 24, softness: shape.soft };
   const adjust = (label: string, key: 'angle' | 'distance' | 'softness', max: number, unit: string) => {
     let before: DirectionalEdge | undefined;
@@ -346,8 +423,141 @@ function shapeEdgeControls(app: App, shape: Shape): HTMLElement {
       app.emit('panel');
     }),
     edge.on ? h('div', {},
-      adjust('Angle', 'angle', 359, '°'), adjust('Distance', 'distance', 120, ' px'), adjust('Softness', 'softness', 60, ' px'),
-      h('p', { class: 'muted small' }, '0° extends right. 90° extends down.')) : standard());
+      shape.angleSource ? null : adjust('Angle', 'angle', 359, '°'), adjust('Distance', 'distance', 120, ' px'),
+      shape.softnessSource ? null : adjust('Softness', 'softness', 60, ' px'),
+      h('p', { class: 'muted small' }, '0° extends right. 90° extends down.')) : softness());
+}
+
+function shapeOptions(app: App, shape: Shape): HTMLElement {
+  const p = app.project!;
+  const select = (label: string, key: 'angleSource' | 'softnessSource', choices: Shape[]) => {
+    const linked = shape[key];
+    return h('label', { class: 'field' }, h('span', {}, label), h('select', { onchange: (e: Event) => {
+      const id = Number((e.target as HTMLSelectElement).value);
+      app.setShapeOptions(shape, { [key]: id || undefined });
+    } }, h('option', { value: 0, selected: !linked }, 'Independent'),
+    ...choices.filter((other) => {
+      let at: Shape | undefined = other;
+      const seen = new Set<number>();
+      while (at && !seen.has(at.id)) {
+        if (at === shape) return false;
+        seen.add(at.id);
+        const id: number | undefined = at[key];
+        at = p.shapes.find((q) => q.id === id);
+      }
+      return true;
+    }).map((other) => h('option', { value: other.id, selected: other.id === linked }, `${p.lights.find((l) => l.id === other.light)?.name ?? 'Light'} · Shape ${other.id}`)),
+    linked && !choices.some((other) => other.id === linked) ? h('option', { value: linked, selected: true }, 'Source unavailable') : null));
+  };
+  return fold('Shape clipping and links',
+    h('label', { class: 'field' }, h('span', {}, 'Clip shape to'), h('select', { onchange: (e: Event) => {
+      app.part = Number((e.target as HTMLSelectElement).value); app.setShapeOptions(shape, { part: app.part });
+    } }, h('option', { value: 0, selected: shape.part === 0 }, 'Whole character'), ...p.swatches.map((s) =>
+      h('option', { value: s.id, selected: s.id === shape.part }, s.name)))),
+    hasShapeAngle(shape) || shape.angleSource ? select('Opposite angle from', 'angleSource', p.shapes.filter(hasShapeAngle)) : null,
+    select('Softness from', 'softnessSource', p.shapes));
+}
+
+function holdMotionControls(app: App, shape: Shape): HTMLElement | null {
+  const p = app.project!, at = app.ei;
+  if (p.exposures[at]!.length < 2) return null;
+  const [x, y] = shape.holdMotion?.[at] ?? [0, 0];
+  const dx = h('input', { type: 'number', value: x, min: -p.width, max: p.width, 'aria-label': 'End of hold X' });
+  const dy = h('input', { type: 'number', value: y, min: -p.height, max: p.height, 'aria-label': 'End of hold Y' });
+  const apply = () => app.setHoldMotion(shape, at, Math.max(-p.width, Math.min(p.width, Number(dx.value))),
+    Math.max(-p.height, Math.min(p.height, Number(dy.value))));
+  dx.onchange = dy.onchange = apply;
+  return fold('Move during this hold', h('label', { class: 'field' }, h('span', {}, 'End X offset (px)'), dx),
+    h('label', { class: 'field' }, h('span', {}, 'End Y offset (px)'), dy),
+    x || y ? btn('Clear hold motion', () => app.setHoldMotion(shape, at, 0, 0)) : null);
+}
+
+function lightTextureControls(app: App, shape: Shape): HTMLElement {
+  const p = app.project!, texture = shape.texture, at = app.ei;
+  const picker = h('input', { type: 'file', multiple: true, accept: 'image/png,image/jpeg,image/webp', hidden: true, 'aria-label': 'Light texture pictures' });
+  const strength = h('input', { type: 'number', min: 0, max: 100, value: texture?.strength ?? 30, 'aria-label': 'Texture strength' });
+  strength.onchange = () => {
+    if (texture && strength.value !== '') app.setLightTexture(shape, { ...texture, strength: Math.max(0, Math.min(100, Number(strength.value))) });
+  };
+  picker.onchange = async () => {
+    const files = [...(picker.files ?? [])].sort((a, b) => naturalCompare(a.name, b.name));
+    if (!files.length) return;
+    if (files.length > 32) { toast('Choose at most 32 texture images.'); return; }
+    const progress = busy('Reading texture');
+    try {
+      const masks: ImageData[] = [];
+      for (const [i, file] of files.entries()) {
+        progress.set(i, files.length);
+        const img = await readBitmap(file);
+        const scale = Math.min(1, 512 / Math.max(img.width, img.height));
+        const c = makeCanvas(Math.max(1, Math.round(img.width * scale)), Math.max(1, Math.round(img.height * scale)));
+        const g = c.getContext('2d')!;
+        g.drawImage(img, 0, 0, c.width, c.height); img.close();
+        const data = g.getImageData(0, 0, c.width, c.height);
+        for (let j = 0; j < data.data.length; j += 4) {
+          const white = (.2126 * data.data[j]! + .7152 * data.data[j + 1]! + .0722 * data.data[j + 2]!) / 255;
+          data.data[j + 3] = (1 - white) * data.data[j + 3]!;
+          data.data.fill(0, j, j + 3);
+        }
+        masks.push(data);
+      }
+      if (app.project === p && p.shapes.includes(shape)) app.setLightTexture(shape, { name: files[0]!.name, first: at, strength: texture?.strength ?? 30, masks });
+    } catch (error) { toast((error as Error).message, 5000); }
+    finally { progress.close(); }
+  };
+  return fold('Light texture', picker, btn(texture ? 'Replace texture pictures' : 'Choose greyscale texture', () => picker.click(), 'image'),
+    texture ? h('p', { class: 'muted small' }, `${texture.name} · ${texture.masks.length} picture${texture.masks.length === 1 ? '' : 's'}`) : null,
+    texture ? h('label', { class: 'field' }, h('span', {}, 'Texture strength (%)'), strength) : null,
+    texture ? btn('Remove texture', () => app.setLightTexture(shape), 'trash') : null);
+}
+
+function appearanceControls(app: App): HTMLElement {
+  const p = app.project!, light = app.light;
+  const modes: [GlobalCompositeOperation, string][] = [['source-over', 'Normal'], ['multiply', 'Multiply'], ['screen', 'Screen'],
+    ['overlay', 'Overlay'], ['darken', 'Darken'], ['lighten', 'Lighten'], ['lighter', 'Add']];
+  if (light.id === 'lit') modes.push(['soft-light', 'Soft Light']);
+  const picker = h('input', { type: 'file', accept: '.json,application/json', hidden: true, 'aria-label': 'Light colour preset' });
+  picker.onchange = async () => {
+    const file = picker.files?.[0];
+    if (!file) return;
+    try {
+      if (file.size > 4096) throw Error();
+      const preset = JSON.parse(await file.text());
+      if (preset.format !== 'tiedown-light-colors' || !preset.colors || typeof preset.colors !== 'object') throw Error();
+      const colors = new Map<LightId, string>();
+      for (const { id } of p.lights) {
+        const color = preset.colors[id];
+        if (typeof color === 'string' && /^#[\da-f]{6}$/i.test(color)) colors.set(id, color);
+      }
+      if (!colors.size) throw Error();
+      if (app.project === p) app.applyLightColors(colors);
+    } catch { toast('Choose a TieDown light colour preset.'); }
+  };
+  return fold('Light appearance', h('label', { class: 'field' }, h('span', {}, 'Blend mode'), h('select', { onchange: (e: Event) => {
+    const mode = modes.find(([id]) => id === (e.target as HTMLSelectElement).value);
+    if (mode) app.setLightLook(light.id, { blend: mode[0] });
+  } }, ...modes.map(([id, name]) => h('option', { value: id, selected: id === light.blend }, name)))), picker,
+  h('div', { class: 'row' }, btn('Save light colours', () => {
+    const colors = Object.fromEntries(p.lights.map((l) => [l.id, l.color]));
+    download(new Blob([JSON.stringify({ format: 'tiedown-light-colors', colors }, null, 2)], { type: 'application/json' }), 'Light colours.json');
+  }, 'save'), btn('Load light colours', () => picker.click(), 'open')));
+}
+
+function shadowControls(app: App): HTMLElement {
+  const p = app.project!, { mode = 'single', fill = 0 } = p.shadowSettings ?? {};
+  const swatch = p.swatches.find((s) => s.id === app.part);
+  const tone = h('input', { type: 'color', value: swatch?.shadowColor ?? app.light.color, 'aria-label': 'Part shadow tone' });
+  const lift = h('input', { type: 'number', value: fill, min: 0, max: 100, 'aria-label': 'Shadow fill' });
+  if (swatch) tone.onchange = () => app.setShadowTones(swatch.id, tone.value);
+  lift.onchange = () => { if (lift.value !== '') app.setShadowSettings({ fill: Math.min(100, Math.max(0, Number(lift.value))) }); };
+  return fold('Shadow tones and fill',
+    h('label', { class: 'field' }, h('span', {}, 'Shadow colour'), h('select', { onchange: (ev: Event) => {
+      app.setShadowSettings({ mode: (ev.target as HTMLSelectElement).value === 'swatch' ? 'swatch' : 'single' });
+    } }, h('option', { value: 'single', selected: mode === 'single' }, 'Single colour'), h('option', { value: 'swatch', selected: mode === 'swatch' }, 'By swatch'))),
+    mode === 'swatch' ? btn('Auto shadow tones', () => app.setShadowTones(), 'wand') : null,
+    mode === 'swatch' && swatch ? h('div', {}, h('label', { class: 'field' }, h('span', {}, `${swatch.name} shadow tone`), tone),
+      swatch.shadowColor ? btn('Use default shadow colour', () => app.setShadowTones(swatch.id)) : null) : null,
+    h('label', { class: 'field' }, h('span', {}, 'Shadow fill (%)'), lift));
 }
 
 function lightPanel(app: App, host: PanelHost, pointControls: HTMLElement | null): Node[] {
@@ -381,8 +591,12 @@ function lightPanel(app: App, host: PanelHost, pointControls: HTMLElement | null
     section(l.name,
       slider('Strength', l.strength, 0, 100, (v) => app.editLight(l.id, { strength: v }), '%'),
       toggle('Affect ink', !!l.affectInk, (on) => app.setLightInk(l.id, on), 'Apply this light to the existing line work.'),
+      l.id === 'transmission' ? toggle('Inside the Shadow pass', !!l.shadowOnly, (v) => app.setLightLook(l.id, { shadowOnly: v })) : null,
       l.covers ? h('p', { class: 'muted small' }, 'The lit side washes over every coloured part. Shadow shapes then cut into it.') : h('div', {},
         h('label', { class: 'field' }, h('span', {}, 'Stays inside'), partSelect(app)),
+        app.part > 0 && (l.id === 'ambient' || l.id === 'rim') ? btn('Suggest shape', () => {
+          if (!app.suggestLightShape()) toast('Fill this part before suggesting a shape.');
+        }, 'wand') : null,
         h('div', { class: 'seg', role: 'group', 'aria-label': 'New shapes' },
           h('button', { type: 'button', class: app.newRemove ? '' : 'on', 'aria-pressed': String(!app.newRemove), onclick: () => { app.newRemove = false; app.emit('panel'); } }, icon('plus', 'mini'), 'Add light'),
           h('button', { type: 'button', class: app.newRemove ? 'on' : '', 'aria-pressed': String(app.newRemove), onclick: () => { app.newRemove = true; app.emit('panel'); } }, icon('minus', 'mini'), 'Cut away')),
@@ -391,12 +605,18 @@ function lightPanel(app: App, host: PanelHost, pointControls: HTMLElement | null
           h('li', {}, h('kbd', {}, 'P'), ' Tap for corners, drag for curves, then Finish'),
           h('li', {}, h('kbd', {}, 'V'), ' Move: drag the whole shape'),
           h('li', {}, h('kbd', {}, 'Q'), ' Edit points, curve handles and fade')))),
+    ...(l.id === 'shadow' ? [shadowControls(app)] : []),
+    appearanceControls(app),
     s ? section(`Shape ${s.id}`,
       shapeEdgeControls(app, s),
+      shapeOptions(app, s),
+      holdMotionControls(app, s),
+      lightTextureControls(app, s),
       s.remove ? null : shapeGradientControls(app, s, l.color),
       slider('Strength', s.strength, 0, 100, (v) => app.editShape(s, { strength: v }), '%'),
       slider('Size', Math.round(app.placeNow(s).scale * 100), 20, 300, (v) => app.resizeShape(s, v / 100), '%'),
       toggle('Cuts light away', s.remove, (v) => { app.editShape(s, { remove: v }); app.emit('panel'); }),
+      s.part > 0 && !s.remove ? toggle('Track part between keys', !!s.tracking, (on) => app.setShapeTracking(s, on)) : null,
       h('p', { class: 'muted small' }, `${s.keys.length} key${s.keys.length > 1 ? 's' : ''}. ${s.keys.some((k) => k.at === app.ei) ? 'This drawing has a key.' : 'Moving the shape or a corner adds a key here.'}`),
       carried ? h('p', { class: 'muted small' }, 'This drawing shows the accepted suggestion. A manual key here takes its place.') : null,
       s.light === 'shadow' && !s.remove && s.part > 0
@@ -407,7 +627,10 @@ function lightPanel(app: App, host: PanelHost, pointControls: HTMLElement | null
       h('div', { class: 'row' }, btn(s.keys.some((k) => k.at === app.ei) ? 'Remove key' : 'Add key', () => toast(app.toggleKey()), 'key'), btn('Delete', () => app.deleteShape(), 'trash')))
       : h('p', { class: 'muted small pad' }, l.covers ? '' : 'Draw a shape, or click one with Move (V) to change it.'),
     section('Compare', toggle('Hide all light (before)', app.view.unlit, (v) => { app.view.unlit = v; app.emit('canvas'); }, 'Shortcut U'),
-      toggle('Grey', app.view.grey, (v) => { app.view.grey = v; app.emit('canvas'); })),
+      toggle('Grey', app.view.grey, (v) => { app.view.grey = v; app.emit('canvas'); }),
+      toggle('Part view: one part in white', app.view.partView, (v) => { app.view.partView = v; app.emit('canvas'); app.emit('panel'); }),
+      app.view.partView && l.covers ? partSelect(app) : null),
+    sceneControls(app, host),
   ];
 }
 
@@ -415,6 +638,13 @@ function lightPanel(app: App, host: PanelHost, pointControls: HTMLElement | null
 
 function sendPanel(app: App, host: PanelHost): Node[] {
   const p = app.project!, c = app.exportChoice;
+  const in2Dope = app.exportPreview === '2dope', canReturn = !!p.source.twoDope?.archiveKey;
+  const updateCanvas = () => app.emit('canvas');
+  const preset = (paint: boolean, light: boolean) => {
+    c.line = c.color = paint;
+    c.lights = Object.fromEntries(p.lights.map((l) => [l.id, light]));
+    app.emit('panel'); updateCanvas();
+  };
   const frames = app.frames;
   const from = h('input', { type: 'number', min: 1, max: frames, value: p.range[0], 'aria-label': 'First frame' }) as HTMLInputElement;
   const to = h('input', { type: 'number', min: 1, max: frames, value: p.range[1], 'aria-label': 'Last frame' }) as HTMLInputElement;
@@ -424,11 +654,23 @@ function sendPanel(app: App, host: PanelHost): Node[] {
   };
   from.addEventListener('change', setRange); to.addEventListener('change', setRange);
   return [
+    section('Send preview',
+      h('label', { class: 'field' }, h('span', {}, 'Preview format'),
+        h('select', { 'aria-label': 'Preview format', onchange: (e: Event) => {
+          const format = (e.target as HTMLSelectElement).value;
+          app.exportPreview = format === '2dope' || format === 'mp4' || format === 'gif' ? format : 'png';
+          app.emit('panel'); updateCanvas();
+        } }, h('option', { value: 'png', selected: app.exportPreview === 'png' }, 'PNG layers'),
+        h('option', { value: 'mp4', selected: app.exportPreview === 'mp4' }, 'MP4'),
+        h('option', { value: 'gif', selected: app.exportPreview === 'gif' }, 'GIF'),
+        canReturn ? h('option', { value: '2dope', selected: in2Dope }, '2Dope') : null)),
+      in2Dope ? h('p', { class: 'muted small' }, 'Full source layer. A Soft Light Lit side bakes into Color when both are enabled.') : null),
     section('Layers to export',
-      toggle('Line (your drawing)', c.line, (v) => { c.line = v; }),
-      toggle('Colour', c.color, (v) => { c.color = v; }),
-      ...p.lights.filter((l) => l.on).map((l) => toggle(l.name, c.lights[l.id] !== false, (v) => { c.lights[l.id] = v; })),
-      toggle('Combined picture too', c.combined, (v) => { c.combined = v; })),
+      h('div', { class: 'row' }, btn('Everything', () => preset(true, true)), btn('No lighting', () => preset(true, false)), btn('Lighting only', () => preset(false, true))),
+      toggle('Line (your drawing)', c.line, (v) => { c.line = v; updateCanvas(); }),
+      toggle('Colour', c.color, (v) => { c.color = v; updateCanvas(); }),
+      ...p.lights.filter((l) => l.on).map((l) => toggle(l.name, c.lights[l.id] !== false, (v) => { c.lights[l.id] = v; updateCanvas(); })),
+      !in2Dope ? toggle('Combined picture too', c.combined, (v) => { c.combined = v; }) : null),
     section('Frames', h('div', { class: 'row range' }, h('label', {}, 'From ', from), h('label', {}, 'to ', to), btn('All', () => { app.setRange(1, frames); app.emit('panel'); }))),
     section('Export',
       btn('PNG layers (ZIP)', async () => {
@@ -439,17 +681,44 @@ function sendPanel(app: App, host: PanelHost): Node[] {
           toast('Exported. Open README.txt in the ZIP for the stacking order.');
         } catch (e) { toast(`Export failed: ${(e as Error).message}`); } finally { b.close(); }
       }, 'zip', 'btn primary wide'),
+      btn('GIF animation', async () => {
+        const progress = busy('Making GIF');
+        try {
+          const { exportGif } = await import('../io/gif-export');
+          download(await exportGif(p, c, progress.set), `${p.name}.gif`);
+        } catch (error) { toast((error as Error).message, 5000); }
+        finally { progress.close(); }
+      }, 'image'),
+      btn('MP4 video', async () => {
+        const progress = busy('Making MP4');
+        try { download(await exportMp4(p, structuredClone(c), progress.set), `${p.name.replace(/[^\w-]+/g, '_') || 'shot'}.mp4`); }
+        catch (error) { toast(`Export failed: ${(error as Error).message}`); }
+        finally { progress.close(); }
+      }, 'save', 'btn wide'),
       btn('Save project (.tiedown)', host.save, 'save', 'btn wide'),
       h('p', { class: 'muted small' }, 'Keep both files: your .2dope or pictures, and the .tiedown project with every swatch, shape and key.')),
+    fold('More export formats',
+      ...(['PSD', 'OpenRaster', 'Sprite sheet'] as const).map((format) => btn(format === 'Sprite sheet' ? 'Sprite sheet (ZIP)' : `${format} (current frame)`, async () => {
+        const frame = app.frame, choice = structuredClone(c), progress = busy(`Making ${format}`);
+        try {
+          const { exportOra, exportPsd, exportSpriteSheet } = await import('../io/still-export');
+          const name = p.name.replace(/[^\w-]+/g, '_') || 'shot';
+          if (format === 'Sprite sheet') download(await exportSpriteSheet(p, choice, progress.set), `${name}_sprites.zip`);
+          else if (format === 'PSD') download(exportPsd(p, frame, choice), `${name}_${frame}.psd`);
+          else download(await exportOra(p, frame, choice), `${name}_${frame}.ora`);
+        } catch (error) { toast((error as Error).message, 5000); }
+        finally { progress.close(); }
+      }, 'save'))),
     section('2Dope',
       p.source.twoDope?.archiveKey
         ? btn('Back to 2Dope', host.sendToTwoDope, 'save', 'btn wide') : null,
+      canReturn ? btn('Add to or update a returned 2Dope copy', host.updateReturnedShot, 'save', 'btn wide') : null,
       p.source.twoDope?.archiveKey
-        ? h('p', { class: 'muted small' }, 'Downloads a new .2dope with Line, Color and Shadow across the full source layer. Use the switches above for those three layers. For other lights and ink lighting, use PNG layers.')
+        ? h('p', { class: 'muted small' }, 'Returns Line, Color and the light passes in a 2Dope precomp. Affect ink passes are baked into the raster Line.')
         : h('p', { class: 'muted small' }, 'Open an original .2dope to send Line, Color and Shadow back to 2Dope.')),
-    section('Coming next',
-      h('ul', { class: 'soon' },
-        h('li', {}, 'MP4 video export'),
-        h('li', {}, 'Video import and a web link to share'))),
+    section('Share TieDown', btn('Copy app link', async () => {
+      try { await navigator.clipboard.writeText(new URL('./', window.location.href).href); toast('TieDown link copied.'); }
+      catch { toast('Could not copy the link. Use the web address from this tab.'); }
+    }, 'send')),
   ];
 }

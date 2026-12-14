@@ -3,13 +3,14 @@
  * Every layer can also be drawn alone (for PNG export and the export switches).
  */
 import {
-  ORIGINAL_PAINT, supportsDirectionalEdge,
+  lightOpacity, ORIGINAL_PAINT, resolvedLightShape, supportsDirectionalEdge,
   type DirectionalEdge, type Drawing, type Gradient, type Light, type Project, type ShadowSuggestion, type Shape,
 } from '../core/project';
-import { pathBounds, posedLightPath, traceLightPath, type LightPath } from '../core/lightpath';
+import { fadeOutline, pathBounds, pointFeatherOutline, posedLightPath, shiftDuringHold, traceLightPath, type LightPath } from '../core/lightpath';
+import { matteDistances } from '../core/matte';
 import { hexRgb, paintAlpha } from '../core/paint';
 import type { PixelSpot } from '../core/pixel-check';
-import { connectedPart, shadowSuggestionApplies } from '../core/shadow-transfer';
+import { connectedPart, shadowSuggestionApplies, trackedLight } from '../core/shadow-transfer';
 
 
 export function makeCanvas(w: number, h: number): HTMLCanvasElement {
@@ -55,6 +56,8 @@ const paintCache = new Map<string, PaintLayer>();
 const maskCache = new Map<string, HTMLCanvasElement>();
 let swatchSig = '';
 let cacheDrawings: Drawing[] | undefined;
+const distanceCache = new WeakMap<Drawing, { rev: number; distance: Uint8Array }>();
+const textureCache = new WeakMap<ImageData, HTMLCanvasElement>();
 type LightTarget = 'paint' | 'ink';
 const connectedMasks = new Map<LightTarget, {
   drawing: Drawing; rev: number; anchor: number; part: number; canvas: HTMLCanvasElement;
@@ -95,6 +98,20 @@ export function colorLayer(p: Project, di: number): HTMLCanvasElement {
   return paintLayer(p, di).canvas;
 }
 
+function featherMatte(d: Drawing, width: number): ((i: number, alpha: number) => number) | undefined {
+  if (!d.matteFeather) return;
+  let cached = distanceCache.get(d);
+  if (cached?.rev !== d.rev) {
+    cached = { rev: d.rev, distance: matteDistances(d.paint, width, 9) };
+    distanceCache.set(d, cached);
+  }
+  const { distance } = cached, feather = d.matteFeather;
+  return (i, alpha) => {
+    const radius = Math.min(8, feather[d.paint[i]!] ?? 0);
+    return radius > 0 ? Math.round(alpha * Math.min(1, (distance[i]! - .5) / radius)) : alpha;
+  };
+}
+
 function paintLayer(p: Project, di: number): PaintLayer {
   useCache(p);
   const d = p.drawings[di]!;
@@ -104,8 +121,10 @@ function paintLayer(p: Project, di: number): PaintLayer {
   const { width: w, height: h } = p;
   const c = makeCanvas(w, h), x = c.getContext('2d')!;
   const img = x.createImageData(w, h);
-  const swatches = new Map(p.swatches.map((s) => [s.id, { rgb: hexRgb(s.color), original: s.sourceRgb }]));
+  const looks = p.swatches.map((s) => ({ ...s, ...d.paintLooks?.[s.id] }));
+  const swatches = new Map(looks.map((s) => [s.id, { rgb: hexRgb(s.color), original: s.sourceRgb }]));
   const source = d.sourceFill?.image.data;
+  const feather = featherMatte(d, w);
   let translucent = false;
   for (let i = 0; i < d.paint.length; i++) {
     const id = d.paint[i]!, offset = i * 4;
@@ -120,10 +139,11 @@ function paintLayer(p: Project, di: number): PaintLayer {
       img.data[offset + 2] = swatch.rgb & 255;
       img.data[offset + 3] = paintAlpha(id, source, offset, swatch.original);
     }
-    const alpha = img.data[offset + 3]!;
+    const alpha = feather ? feather(i, img.data[offset + 3]!) : img.data[offset + 3]!;
+    img.data[offset + 3] = alpha;
     translucent ||= alpha > 0 && alpha < 255;
   }
-  for (const s of p.swatches) {
+  for (const s of looks) {
     if (!s.grad) continue;
     const b = bbox(d.paint, w, h, s.id);
     if (!b) continue;
@@ -169,13 +189,15 @@ export function partMask(p: Project, di: number, part: number, usePaintOpacity =
   const c = makeCanvas(p.width, p.height), x = c.getContext('2d')!;
   const img = x.createImageData(p.width, p.height);
   const source = usePaintOpacity ? d.sourceFill?.image.data : undefined;
+  const feather = usePaintOpacity ? featherMatte(d, p.width) : undefined;
   const colors = source ? new Map(p.swatches.map((s) => [s.id, s.sourceRgb])) : null;
   for (let i = 0; i < d.paint.length; i++) {
     const s = d.paint[i]!;
     if (s && (part === 0 || s === part)) {
       const offset = i * 4;
       img.data[offset] = img.data[offset + 1] = img.data[offset + 2] = 255;
-      img.data[offset + 3] = paintAlpha(s, source, offset, colors?.get(s));
+      const alpha = paintAlpha(s, source, offset, colors?.get(s));
+      img.data[offset + 3] = feather ? feather(i, alpha) : alpha;
     }
   }
   x.putImageData(img, 0, 0);
@@ -290,7 +312,7 @@ function inkMask(p: Project, di: number, part: number): HTMLCanvasElement {
  * One light on one exposure, as its own transparent picture: the light's colour where its shapes
  * are, cut by remove shapes, and kept inside each shape's part.
  */
-export function lightLayer(p: Project, ei: number, light: Light, usePaintOpacity = true, preview?: ShadowSuggestion, target: LightTarget = 'paint'): HTMLCanvasElement | null {
+export function lightLayer(p: Project, ei: number, light: Light, usePaintOpacity = true, preview?: ShadowSuggestion, target: LightTarget = 'paint', progress = 0): HTMLCanvasElement | null {
   const e = p.exposures[ei];
   if (!e) return null;
   const { width: w, height: h } = p;
@@ -304,19 +326,24 @@ export function lightLayer(p: Project, ei: number, light: Light, usePaintOpacity
   }
   const shapes = p.shapes.filter((s) => s.light === light.id);
   if (!shapes.length) return null;
+  const tones = light.id === 'shadow' && p.shadowSettings?.mode === 'swatch' ?
+    new Map(p.swatches.filter((s) => s.shadowColor && /^#[0-9a-f]{6}$/i.test(s.shadowColor)).map((s) => [s.id, s.shadowColor!])) : undefined;
   const suggestions = light.id === 'shadow' ? (p.shadowSuggestions ?? []).filter((s) => s.at === ei && s.accepted) : [];
   if (light.id === 'shadow' && preview?.at === ei) suggestions.push(preview);
   const parts = [...new Set(shapes.map((s) => s.part))];
   for (const part of parts) {
     const layer = makeCanvas(w, h), l = layer.getContext('2d')!;
-    for (const s of shapes.filter((q) => q.part === part && !q.remove)) {
-      const suggestion = suggestions.find((q) => shadowSuggestionApplies(p, q, s));
+    const additions = shapes.filter((q) => q.part === part && !q.remove);
+    const add = (canvas: HTMLCanvasElement, color: string) => additions.forEach((s) => {
+      const suggestion = suggestions.find((q) => shadowSuggestionApplies(p, q, s)) ?? trackedLight(p, s, ei);
       const clip = suggestion && connectedPartMask(p, e.drawing, suggestion, target).canvas;
-      drawShape(layer, s, ei, light.color, suggestion, clip);
-    }
+      drawShape(canvas, resolvedLightShape(p, s), ei, color, progress, suggestion ?? undefined, clip || undefined);
+    });
+    if (part === 0 && tones?.size && additions.length) drawShadowTones(p, e.drawing, layer, tones, light.color, target, add);
+    else add(layer, tones?.get(part) ?? light.color);
     for (const s of shapes.filter((q) => q.part === part && q.remove)) {
       const cut = makeCanvas(w, h);
-      drawShape(cut, s, ei, '#000');
+      drawShape(cut, resolvedLightShape(p, s), ei, '#000', progress);
       l.globalCompositeOperation = 'destination-out';
       l.globalAlpha = s.strength / 100;
       l.drawImage(cut, 0, 0);
@@ -327,7 +354,35 @@ export function lightLayer(p: Project, ei: number, light: Light, usePaintOpacity
     l.drawImage(mask(part), 0, 0);
     o.drawImage(layer, 0, 0);
   }
+  if (light.id === 'transmission' && light.shadowOnly) {
+    const shadow = p.lights.find((l) => l.id === 'shadow' && l.on && lightOpacity(p, l) > 0);
+    const coverage = shadow && lightLayer(p, ei, shadow, false, preview, target, progress);
+    if (!coverage) return null;
+    o.globalCompositeOperation = 'destination-in'; o.drawImage(coverage, 0, 0);
+  }
   return out;
+}
+
+function drawShadowTones(p: Project, di: number, canvas: HTMLCanvasElement, tones: ReadonlyMap<number, string>, fallback: string,
+  target: LightTarget, draw: (canvas: HTMLCanvasElement, color: string) => void): void {
+  const { width, height } = p, d = p.drawings[di]!;
+  const ids = target === 'paint' ? d.paint : d.paint.map((_, i) => d.line.data[i * 4 + 3] ? d.paint[nearestPaint(d.paint, width, height, i)] ?? 0 : 0);
+  const colors = new Set(Array.from(new Set(ids), (id) => tones.get(id) ?? fallback));
+  if (colors.size === 1) { draw(canvas, colors.values().next().value ?? fallback); return; }
+  const slice = makeCanvas(width, height), ctx = slice.getContext('2d')!;
+  const matte = makeCanvas(width, height), mask = matte.getContext('2d')!;
+  const pixels = mask.createImageData(width, height), out = canvas.getContext('2d')!;
+  const colorsById = Array.from({ length: 256 }, (_, i) => tones.get(i) ?? fallback);
+  for (const color of colors) {
+    ctx.clearRect(0, 0, width, height);
+    draw(slice, color);
+    for (let i = 0; i < ids.length; i++) pixels.data[i * 4 + 3] = colorsById[ids[i]!] === color ? 255 : 0;
+    mask.putImageData(pixels, 0, 0);
+    ctx.globalCompositeOperation = 'destination-in';
+    ctx.drawImage(matte, 0, 0);
+    ctx.globalCompositeOperation = 'source-over';
+    out.drawImage(slice, 0, 0);
+  }
 }
 
 function connectedPartMask(p: Project, di: number, suggestion: ShadowSuggestion, target: LightTarget = 'paint') {
@@ -408,9 +463,9 @@ function directionalMask(
   return { canvas, x, y };
 }
 
-function drawShape(c: HTMLCanvasElement, s: Shape, ei: number, color: string, suggestion?: ShadowSuggestion, clip?: HTMLCanvasElement): void {
+function drawShape(c: HTMLCanvasElement, s: Shape, ei: number, color: string, progress: number, suggestion?: ShadowSuggestion, clip?: HTMLCanvasElement): void {
   if (s.pts.length < 3) return;
-  const path = suggestion ?? posedLightPath(s, ei);
+  const path = shiftDuringHold(suggestion ?? posedLightPath(s, ei), s, ei, progress);
   const edge = s.directionalEdge;
   const directional = edge?.on && supportsDirectionalEdge(s) &&
     [edge.angle, edge.distance, edge.softness].every(Number.isFinite);
@@ -418,7 +473,21 @@ function drawShape(c: HTMLCanvasElement, s: Shape, ei: number, color: string, su
     { canvas: shapeMask(path, color, c.width, c.height), x: 0, y: 0 };
   if (!raster) return;
   const { canvas, x, y } = raster;
-  if (!directional) soften(canvas, s.soft);
+  if (!directional && s.pointFeather) {
+    const { points, radii } = pointFeatherOutline(s, path), ctx = canvas.getContext('2d')!;
+    const outer = fadeOutline(points, radii, 0, 0);
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.globalAlpha = 1 / 17;
+    ctx.fillStyle = color;
+    for (let i = 1; i <= 17; i++) {
+      const ring = points.map(([px, py], j) => [px + (outer[j]![0] - px) * i / 17, py + (outer[j]![1] - py) * i / 17] as const);
+      traceLightPath(ctx, { points: ring }); ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = 'source-in';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.globalCompositeOperation = 'source-over';
+  } else if (!directional) soften(canvas, s.soft);
   const grad = s.gradient;
   if (!s.remove && grad && Number.isFinite(grad.angle) && /^#[\da-f]{6}$/i.test(grad.color2)) {
     const [left, top, right, bottom] = pathBounds(path);
@@ -429,6 +498,22 @@ function drawShape(c: HTMLCanvasElement, s: Shape, ei: number, color: string, su
     ctx.globalCompositeOperation = 'source-in';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
     ctx.globalCompositeOperation = 'source-over';
+  }
+  const texture = s.texture;
+  if (texture && texture.strength > 0 && texture.masks.length) {
+    const image = texture.masks[Math.max(0, Math.min(texture.masks.length - 1, ei - texture.first))]!;
+    let tile = textureCache.get(image);
+    if (!tile) {
+      tile = makeCanvas(image.width, image.height); tile.getContext('2d')!.putImageData(image, 0, 0);
+      textureCache.set(image, tile);
+    }
+    const ctx = canvas.getContext('2d')!, pattern = ctx.createPattern(tile, 'repeat');
+    if (pattern) {
+      const [left, top, right, bottom] = pathBounds(path);
+      pattern.setTransform(new DOMMatrix().translate(left - x, top - y).scale(Math.max(1, right - left) / image.width, Math.max(1, bottom - top) / image.height));
+      ctx.save(); ctx.globalCompositeOperation = 'destination-out'; ctx.globalAlpha = texture.strength / 100;
+      ctx.fillStyle = pattern; ctx.fillRect(0, 0, canvas.width, canvas.height); ctx.restore();
+    }
   }
   if (clip) {
     const ctx = canvas.getContext('2d')!;
@@ -450,21 +535,23 @@ export interface Show {
   background?: string | null;
   /** Only Check can display a pending suggestion. */
   shadowPreview?: ShadowSuggestion;
+  holdProgress?: number;
 }
 
 /** Blend on opaque ink pigment, then apply the original stroke coverage once. */
-export function litInkLayer(p: Project, ei: number, only?: Show['only'], preview?: ShadowSuggestion): HTMLCanvasElement {
+export function litInkLayer(p: Project, ei: number, only?: Show['only'], preview?: ShadowSuggestion, progress = 0): HTMLCanvasElement {
   const di = p.exposures[ei]!.drawing, original = inkLayer(p, di);
   let art: CanvasRenderingContext2D | undefined;
   for (const light of p.lights) {
-    if (!light.affectInk || !light.on || light.strength <= 0 || only?.[light.id] === false) continue;
-    const layer = lightLayer(p, ei, light, false, preview, 'ink');
+    const strength = lightOpacity(p, light);
+    if (!light.affectInk || !light.on || strength <= 0 || only?.[light.id] === false) continue;
+    const layer = lightLayer(p, ei, light, false, preview, 'ink', progress);
     if (!layer) continue;
     if (!art) {
       art = makeCanvas(p.width, p.height).getContext('2d')!;
       art.drawImage(inkLayer(p, di, true), 0, 0);
     }
-    art.globalAlpha = light.strength / 100;
+    art.globalAlpha = strength / 100;
     art.globalCompositeOperation = light.blend;
     art.drawImage(layer, 0, 0);
   }
@@ -492,14 +579,15 @@ export function composeFrame(p: Project, ei: number, show: Show, target?: HTMLCa
   let mixedPigment = false;
   if (show.lights) {
     for (const light of p.lights) {
-      if (!light.on || light.strength === 0 || show.only?.[light.id] === false) continue;
-      const layer = lightLayer(p, ei, light, !pigment, show.shadowPreview);
+      const strength = lightOpacity(p, light);
+      if (!light.on || strength === 0 || show.only?.[light.id] === false) continue;
+      const layer = lightLayer(p, ei, light, !pigment, show.shadowPreview, 'paint', show.holdProgress);
       if (!layer) continue;
       if (pigment && !mixedPigment) {
         a.drawImage(pigment, 0, 0);
         mixedPigment = true;
       }
-      a.globalAlpha = light.strength / 100;
+      a.globalAlpha = strength / 100;
       a.globalCompositeOperation = show.color ? light.blend : 'source-over';
       a.drawImage(layer, 0, 0);
     }
@@ -511,7 +599,7 @@ export function composeFrame(p: Project, ei: number, show: Show, target?: HTMLCa
     a.drawImage(paint.canvas, 0, 0);
   }
   x.drawImage(art, 0, 0);
-  if (show.line) x.drawImage(show.lights ? litInkLayer(p, ei, show.only, show.shadowPreview) : inkLayer(p, e.drawing), 0, 0);
+  if (show.line) x.drawImage(show.lights ? litInkLayer(p, ei, show.only, show.shadowPreview, show.holdProgress) : inkLayer(p, e.drawing), 0, 0);
   return c;
 }
 
@@ -533,7 +621,7 @@ export function compareShadow(p: Project, suggestion: ShadowSuggestion, proposed
 }
 
 /** A fixed camera crop keeps the before, flagged and playback frames at the same scale. */
-export function lightingReviewFrames(p: Project, exposures: readonly number[], region: PixelSpot, part: number) {
+export function lightingReviewFrame(p: Project, region: PixelSpot, part: number) {
   const pad = Math.ceil(Math.max(region.width, region.height) * .13);
   const x = Math.max(0, Math.floor(region.x) - pad), y = Math.max(0, Math.floor(region.y) - pad);
   const w = Math.min(p.width, Math.ceil(region.x + region.width) + pad) - x;
@@ -542,18 +630,30 @@ export function lightingReviewFrames(p: Project, exposures: readonly number[], r
   const width = Math.max(1, Math.round(w * scale)), height = Math.max(1, Math.round(h * scale));
   const frame = makeCanvas(p.width, p.height), matte = makeCanvas(width, height);
   const mask = matte.getContext('2d')!;
-  return exposures.map((exposure) => {
-    composeFrame(p, exposure, { color: true, line: true, lights: true }, frame);
-    const art = makeCanvas(width, height), outline = makeCanvas(width, height);
+  const outlines = new Map<number, HTMLCanvasElement>();
+  const artwork = new Map<string, { exposure: number; art: HTMLCanvasElement; outline: HTMLCanvasElement }>();
+  return (exposure: number, progress: number) => {
+    const key = `${exposure}:${progress}`, hit = artwork.get(key);
+    if (hit) return hit;
+    composeFrame(p, exposure, { color: true, line: true, lights: true, holdProgress: progress }, frame);
+    const art = makeCanvas(width, height);
     art.getContext('2d')!.drawImage(frame, x, y, w, h, 0, 0, width, height);
-    mask.clearRect(0, 0, width, height);
-    mask.drawImage(partMask(p, p.exposures[exposure]!.drawing, part, false), x, y, w, h, 0, 0, width, height);
-    const g = outline.getContext('2d')!;
-    for (const [dx, dy] of [[-2, 0], [2, 0], [0, -2], [0, 2]]) g.drawImage(matte, dx!, dy!);
-    g.globalCompositeOperation = 'destination-out'; g.drawImage(matte, 0, 0);
-    g.globalCompositeOperation = 'source-in'; g.fillStyle = '#f6b849'; g.fillRect(0, 0, width, height);
-    return { exposure, art, outline };
-  });
+    let outline = outlines.get(exposure);
+    if (!outline) {
+      outline = makeCanvas(width, height);
+      mask.clearRect(0, 0, width, height);
+      mask.drawImage(partMask(p, p.exposures[exposure]!.drawing, part, false), x, y, w, h, 0, 0, width, height);
+      const g = outline.getContext('2d')!;
+      for (const [dx, dy] of [[-2, 0], [2, 0], [0, -2], [0, 2]]) g.drawImage(matte, dx!, dy!);
+      g.globalCompositeOperation = 'destination-out'; g.drawImage(matte, 0, 0);
+      g.globalCompositeOperation = 'source-in'; g.fillStyle = '#f6b849'; g.fillRect(0, 0, width, height);
+      outlines.set(exposure, outline);
+    }
+    const result = { exposure, art, outline };
+    if (artwork.size === 32) artwork.delete(artwork.keys().next().value!);
+    artwork.set(key, result);
+    return result;
+  };
 }
 
 /** Lines in blue on black with one part in white: for checking fills and choosing parts. */

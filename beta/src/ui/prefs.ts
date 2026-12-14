@@ -1,17 +1,17 @@
 /** Screen style and layout choices: device preferences only, never part of a shot. */
 export type ScreenStyle = 'minimal' | 'simple' | 'studio' | 'classic';
 
-export interface Prefs { style: ScreenStyle; panelLeft: boolean; labels: boolean; tourDone: boolean; background: string; snapToLine: boolean }
+export interface Prefs { style: ScreenStyle; panelLeft: boolean; labels: boolean; hints: boolean; tourDone: boolean; background: string; snapToLine: boolean }
 
 const KEY = 'tiedown.prefs';
-const DEFAULTS: Prefs = { style: 'simple', panelLeft: false, labels: true, tourDone: false, background: 'white', snapToLine: true };
+const DEFAULTS: Prefs = { style: 'simple', panelLeft: false, labels: true, hints: true, tourDone: false, background: 'white', snapToLine: true };
 
 export function loadPrefs(): Prefs {
   try {
     const v = JSON.parse(localStorage.getItem(KEY) ?? '{}');
     return {
       style: ['minimal', 'simple', 'studio', 'classic'].includes(v.style) ? v.style : DEFAULTS.style,
-      panelLeft: v.panelLeft === true, labels: v.labels !== false, tourDone: v.tourDone === true,
+      panelLeft: v.panelLeft === true, labels: v.labels !== false, hints: v.hints !== false, tourDone: v.tourDone === true,
       background: typeof v.background === 'string' ? v.background : DEFAULTS.background,
       snapToLine: v.snapToLine !== false,
     };

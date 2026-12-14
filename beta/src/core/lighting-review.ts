@@ -1,8 +1,8 @@
 import type { LightChange } from './light-check';
-import { pathBounds, posedLightPath } from './lightpath';
+import { pathBounds } from './lightpath';
 import type { PixelSpot } from './pixel-check';
-import { exposureStarts, type Project, type Shape, totalFrames } from './project';
-import { shadowSuggestionApplies } from './shadow-transfer';
+import { exposureStarts, lightOpacity, type Project, type Shape, totalFrames } from './project';
+import { proposedLightPath, shadowSuggestionApplies } from './shadow-transfer';
 
 export function lightingReviewWindow(p: Project, change: LightChange): { start: number; end: number; includeReturn: boolean } {
   const starts = exposureStarts(p), at = change.exposure;
@@ -23,7 +23,7 @@ export function unionSpots(first: PixelSpot, second: PixelSpot): PixelSpot {
 }
 
 function reviewPath(p: Project, shape: Shape, at: number) {
-  return p.shadowSuggestions?.find((s) => s.at === at && s.accepted && shadowSuggestionApplies(p, s, shape)) ?? posedLightPath(shape, at);
+  return p.shadowSuggestions?.find((s) => s.at === at && s.accepted && shadowSuggestionApplies(p, s, shape)) ?? proposedLightPath(p, shape, at);
 }
 
 /** Keep the moved outline in view, including when the flagged key is no longer over its part. */
@@ -34,7 +34,7 @@ export function lightingKeySpot(p: Project, change: LightChange, shape: Shape): 
 
 /** Offer the lights that can affect this part, with changing poses ahead of steady ones. */
 export function lightingReviewShapes(p: Project, change: LightChange): Shape[] {
-  const active = new Set(p.lights.filter((light) => light.on && !light.covers && light.strength > 0).map((light) => light.id));
+  const active = new Set(p.lights.filter((light) => light.on && !light.covers && lightOpacity(p, light) > 0).map((light) => light.id));
   return p.shapes.filter((s) => active.has(s.light) && s.pts.length >= 3 && s.strength > 0 && (s.part === change.part || s.part === 0))
     .map((shape) => {
       const { points, tangents } = reviewPath(p, shape, change.exposure);

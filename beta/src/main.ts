@@ -1,12 +1,15 @@
 import './style.css';
-import { totalFrames, type Project } from './core/project';
+import { totalFrames, type LayerDraft, type Project } from './core/project';
+import { refreshTwoDopeProject } from './core/source-refresh';
 import { download } from './io/exportpng';
 import { inspect, picturesToProject, type Found } from './io/importer';
 import { listLibrary, readLibraryProject, removeLibraryProject, writeLibraryProject, type LibraryProject } from './io/library';
 import { openProject, saveProject } from './io/projectfile';
 import { layerToProject, type TwoDopeFile } from './io/twodope';
-import { exportTwoDope } from './io/twodope-export';
-import { listZip } from './io/zipread';
+import { exportTwoDope, validatePreviousCopy } from './io/twodope-export';
+import { entryBytes, LIMITS, listZip } from './io/zipread';
+import { openVideo, videoImportSize } from './io/video';
+import { isOpaque, removeWhite } from './io/images';
 import { composeFrame, makeCanvas } from './render/render';
 import { sampleProject } from './sample';
 import { App } from './ui/app';
@@ -25,22 +28,57 @@ let saveQueue = Promise.resolve();
 let changingProject = false;
 let sourceArchive: TwoDopeFile | null = null;
 let exportingToTwoDope = false;
+let sourceAction: 'send' | 'layers' | 'refresh' | 'update' | 'context' | 'switch' = 'send';
 
-const picker = h('input', { type: 'file', multiple: true, hidden: true, 'aria-label': 'Open a project or shot', accept: '.2dope,.tiedown,.zip,image/png,image/jpeg,image/webp,.mp4,.mov,.gif,.psd' });
+const picker = h('input', { type: 'file', multiple: true, hidden: true, 'aria-label': 'Open a project or shot', accept: '.2dope,.tiedown,.zip,image/png,image/jpeg,image/webp,.mp4,.mov,.m4v,.webm,.gif,.psd,.ora,.svg,.pdf' });
 picker.addEventListener('change', () => { const f = [...(picker.files ?? [])]; picker.value = ''; if (f.length) void openFiles(f); });
-document.body.append(picker);
+const folderPicker = h('input', { type: 'file', webkitdirectory: true, multiple: true, hidden: true, 'aria-label': 'Open a shot folder' });
+folderPicker.addEventListener('change', () => { const f = [...(folderPicker.files ?? [])]; folderPicker.value = ''; if (f.length) void openFiles(f); });
+document.body.append(picker, folderPicker);
 const sourcePicker = h('input', { type: 'file', hidden: true, accept: '.2dope,.zip', 'aria-label': 'Original 2Dope file' });
-document.body.append(sourcePicker);
+const returnPicker = h('input', { type: 'file', hidden: true, accept: '.2dope', 'aria-label': 'Returned 2Dope copy' });
+document.body.append(sourcePicker, returnPicker);
 sourcePicker.addEventListener('change', () => {
   const file = sourcePicker.files?.[0];
   sourcePicker.value = '';
-  if (file) void sendToTwoDope(file);
+  if (!file) return;
+  if (sourceAction === 'layers') void projectAction(() => openAnotherLayer(file));
+  else if (sourceAction === 'refresh') void projectAction(() => refreshSource(file));
+  else if (sourceAction === 'context') void projectAction(() => showSceneContext(file));
+  else if (sourceAction === 'switch') void projectAction(() => switchWorkingLayer(file));
+  else if (sourceAction === 'update') void projectAction(async () => {
+    const original = await inspect([file]);
+    if (original.kind !== '2dope' || original.file.archiveKey !== app.project?.source.twoDope?.archiveKey) throw new Error('Choose the original 2Dope file for this shot.');
+    sourceArchive = original.file;
+    const pick = await ask('Choose the returned copy', 'The source matches. Now open the 2Dope copy you want to update.',
+      [{ label: 'Cancel', value: false }, { label: 'Choose returned copy', value: true, primary: true }], false);
+    if (pick) returnPicker.click();
+  });
+  else void sendToTwoDope(file);
+});
+returnPicker.addEventListener('change', () => {
+  const file = returnPicker.files?.[0];
+  returnPicker.value = '';
+  if (file) void projectAction(() => updateReturnedShot(file));
 });
 
 const host = {
   get prefs() { return prefs; },
   setPrefs(p: Partial<Prefs>) { prefs = { ...prefs, ...p }; savePrefs(prefs); ws.renderAll(); },
   open: () => picker.click(),
+  openAnotherLayer: () => {
+    if (sourceArchive?.archiveKey === app.project?.source.twoDope?.archiveKey) void projectAction(() => openAnotherLayer());
+    else { sourceAction = 'layers'; sourcePicker.click(); }
+  },
+  refreshSource: () => { sourceAction = 'refresh'; sourcePicker.click(); },
+  toggleSceneContext: () => {
+    const origin = app.project?.source.twoDope;
+    if (!origin?.archiveKey) return;
+    if (app.sceneContextOn) { ws.setSceneContext(); return; }
+    if (sourceArchive?.archiveKey === origin.archiveKey) void projectAction(() => showSceneContext());
+    else { sourceAction = 'context'; sourcePicker.click(); app.emit('panel'); }
+  },
+  switchLayer: () => void projectAction(() => switchWorkingLayer()),
   sample: () => void projectAction(async () => {
     const w = busy('Opening sample');
     try {
@@ -52,6 +90,10 @@ const host = {
   }),
   save: () => void save(),
   sendToTwoDope: () => void sendToTwoDope(),
+  updateReturnedShot: () => {
+    if (sourceArchive?.archiveKey === app.project?.source.twoDope?.archiveKey) returnPicker.click();
+    else { sourceAction = 'update'; sourcePicker.click(); }
+  },
   home: () => void projectAction(async () => {
     app.stop();
     const w = active && active.revision !== app.revision ? busy('Saving project') : null;
@@ -62,6 +104,14 @@ const host = {
 };
 const ws = new Workspace(app, host);
 
+if (import.meta.env.PROD && window.isSecureContext && navigator.serviceWorker) {
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    const status = document.querySelector<HTMLElement>('.offline-ready');
+    if (status) status.hidden = !navigator.serviceWorker.controller;
+  });
+  void navigator.serviceWorker.register('./sw.js').catch(() => {});
+}
+
 async function load(p: Project, entry?: LibraryProject, archive?: Blob): Promise<boolean> {
   if (!await preserveCurrent()) return false;
   active = entry ? { id: entry.id, saved: entry.saved, revision: entry.preview ? 0 : -1, origin: entry.origin } :
@@ -70,7 +120,7 @@ async function load(p: Project, entry?: LibraryProject, archive?: Blob): Promise
   app.mode = 'open';
   root.replaceChildren(ws.el);
   ws.reset();
-  document.title = `${p.name} · TieDown`;
+  document.title = `${p.layerSceneName ?? p.name} · TieDown`;
   if (!entry?.preview) {
     try { await checkpoint(archive); } catch (e) { toast(`Could not add to Projects. ${(e as Error).message} You can still export a copy.`, 6500); }
   }
@@ -78,10 +128,11 @@ async function load(p: Project, entry?: LibraryProject, archive?: Blob): Promise
 }
 
 async function showHome(): Promise<void> {
+  if (app.sceneContextOn) ws.setSceneContext();
   let projects: LibraryProject[] = [], libraryUnavailable = false;
   try { projects = await listLibrary(); } catch { libraryUnavailable = true; }
   root.replaceChildren(homeScreen({
-    open: host.open, sample: host.sample, manual: host.manual,
+    open: host.open, openFolder: () => folderPicker.click(), sample: host.sample, manual: host.manual,
     tour: () => showTour({ onSample: host.sample }),
     openProject: (id) => void projectAction(() => openFromLibrary(id)),
     exportProject: (id) => void projectAction(async () => {
@@ -92,6 +143,28 @@ async function showHome(): Promise<void> {
     removeProject: (entry) => void projectAction(() => removeFromLibrary(entry)),
   }, projects, libraryUnavailable));
   document.title = 'TieDown';
+}
+
+async function showSceneContext(file?: File): Promise<void> {
+  const p = app.project, origin = p?.source.twoDope;
+  if (!origin?.archiveKey) return;
+  const progress = busy('Opening live scene');
+  try {
+    const found = file && await inspect([file]);
+    const source = found ? (found.kind === '2dope' ? found.file : undefined) : sourceArchive;
+    if (source?.archiveKey !== origin.archiveKey) throw new Error('Choose the original 2Dope file for this shot.');
+    const { openTwoDopeScene } = await import('./vendor/2dope-scene.js');
+    if (app.project !== p) return;
+    const context = openTwoDopeScene(JSON.stringify(source.file), origin.layerId, async (key) => {
+      const entry = source.entries.get(key);
+      return entry ? entryBytes(entry) : null;
+    }, (app.device.profile === 'lite' ? 96 : 240) * 1024 * 1024, () => ws.refreshSceneContext(), (message) => toast(message));
+    sourceArchive = source;
+    ws.setSceneContext(context);
+  } catch (error) {
+    app.emit('panel');
+    throw error;
+  } finally { progress.close(); }
 }
 
 async function projectAction(action: () => Promise<void>): Promise<void> {
@@ -147,6 +220,15 @@ async function handle(found: Found): Promise<void> {
     await handle(await inspect([new File([blob], c.name)]));
     return;
   }
+  if (found.kind === 'video') { await importMovie(found.file); return; }
+  if (found.kind === 'document') {
+    const w = busy('Reading artwork');
+    try {
+      const { openDocument } = await import('./io/document-import');
+      await load(await openDocument(found.file, app.device.maxSide, w.set));
+    } finally { w.close(); }
+    return;
+  }
   if (found.kind === '2dope') {
     const layers = found.file.layers;
     if (!layers.length) { toast('This 2Dope file has no drawings layer in its main shot.'); return; }
@@ -162,6 +244,7 @@ async function handle(found: Found): Promise<void> {
     const w = busy('Reading drawings');
     try {
       const project = await layerToProject(found.file, id, found.name, w.set);
+      if (layers.length > 1) project.name += ` · ${layers.find((layer) => layer.id === id)!.name}`;
       if (await load(project)) sourceArchive = found.file;
     } catch (e) { toast((e as Error).message, 5000); } finally { w.close(); }
     return;
@@ -173,17 +256,47 @@ async function handle(found: Found): Promise<void> {
   if (notes.length) {
     const go = await ask(`Open ${found.items.length} pictures?`, h('div', {}, ...notes.map((n) => h('p', {}, n))),
       [{ label: 'Cancel', value: false }, { label: 'Open anyway', value: true, primary: true }], false);
-    if (!go) return;
+    if (!go) { await found.close?.(); return; }
   }
   const w = busy('Reading pictures');
-  try { await load(await picturesToProject(found, app.device.maxSide, w.set)); } catch (e) { toast((e as Error).message, 6000); } finally { w.close(); }
+  try { await load(await picturesToProject(found, app.device.maxSide, w.set)); } catch (e) { toast((e as Error).message, 6000); } finally { w.close(); await found.close?.(); }
 }
 
-async function sendToTwoDope(original?: File): Promise<void> {
+async function importMovie(file: File): Promise<void> {
+  const reading = busy('Reading video');
+  let movie: Awaited<ReturnType<typeof openVideo>>;
+  try { movie = await openVideo(file); } finally { reading.close(); }
+  try {
+    const rate = h('select', { 'aria-label': 'Import frame rate' }, ...[12, 24, 25, 30, 60].map((fps) =>
+      h('option', { value: fps, selected: fps === movie.fps }, `${fps} fps`)));
+    const lift = h('input', { type: 'checkbox', checked: true });
+    const sample = makeCanvas(movie.preview.width, movie.preview.height), g = sample.getContext('2d')!;
+    const original = movie.preview.getContext('2d')!.getImageData(0, 0, sample.width, sample.height);
+    const summary = h('p', { class: 'muted' });
+    const update = () => {
+      const count = movie.frames(Number(rate.value)), size = videoImportSize(movie.w, movie.h, count, app.device.maxSide);
+      summary.textContent = `${count} frames · ${size[0]} × ${size[1]}`;
+      g.putImageData(lift.checked && isOpaque(original) ? removeWhite(original) : original, 0, 0);
+    };
+    rate.onchange = lift.onchange = update; update();
+    const accept = await ask('Open video', h('div', {},
+      h('label', { class: 'field' }, h('span', {}, 'Import frame rate'), rate),
+      h('label', { class: 'toggle' }, lift, h('span', {}, 'Lift white background on opaque frames')),
+      h('div', { class: 'video-import-preview' }, sample), summary), [
+      { label: 'Cancel', value: false }, { label: 'Import drawings', value: true, primary: true },
+    ], false);
+    if (!accept) return;
+    const w = busy('Sampling video frames');
+    try { await load(await movie.importShot(Number(rate.value), app.device.maxSide, lift.checked, w.set)); } finally { w.close(); }
+  } finally { movie.close(); }
+}
+
+async function sendToTwoDope(original?: File, previous?: TwoDopeFile): Promise<void> {
   const p = app.project;
   const archiveKey = p?.source.twoDope?.archiveKey;
   if (!p || !archiveKey || exportingToTwoDope) return;
   if (!original && sourceArchive?.archiveKey !== archiveKey) {
+    sourceAction = 'send';
     sourcePicker.click();
     return;
   }
@@ -197,7 +310,7 @@ async function sendToTwoDope(original?: File): Promise<void> {
       source = found.file;
     }
     if (!source) throw new Error('Choose the original .2dope project file.');
-    const blob = await exportTwoDope(p, source, structuredClone(app.exportChoice), w.set);
+    const blob = await exportTwoDope(p, source, structuredClone(app.exportChoice), w.set, previous);
     sourceArchive = source;
     download(blob, `${p.name.replace(/[^\w-]+/g, '_') || 'shot'}_TieDown.2dope`);
     toast('Downloaded the 2Dope copy. Open it in 2Dope.');
@@ -209,6 +322,145 @@ async function sendToTwoDope(original?: File): Promise<void> {
   }
 }
 
+async function updateReturnedShot(file: File): Promise<void> {
+  const source = sourceArchive, origin = app.project?.source.twoDope;
+  if (!origin || !source || source.archiveKey !== origin.archiveKey) return;
+  const previous = await inspect([file]);
+  if (previous.kind !== '2dope') throw new Error('Choose the previously returned 2Dope file.');
+  const update = validatePreviousCopy(source, previous.file, origin.layerId) !== undefined;
+  const accepted = await ask(update ? 'Update the returned lighting?' : 'Add this layer to the returned copy?',
+    update ? 'A new download uses the current TieDown lighting. The previous precomp stays in the project bin, and edits in the rest of the 2Dope shot travel with the copy.' :
+      'The new download adds a TieDown precomp for this source layer and keeps the other characters and edits in the returned shot.', [
+    { label: 'Cancel', value: false, primary: true }, { label: 'Download updated copy', value: true },
+  ], false);
+  if (accepted) await sendToTwoDope(undefined, previous.file);
+}
+
+async function openAnotherLayer(original?: File): Promise<void> {
+  const p = app.project, origin = p?.source.twoDope;
+  if (!p || !origin) return;
+  const found = original ? await inspect([original]) : null;
+  const source = found?.kind === '2dope' ? found.file : original ? null : sourceArchive;
+  if (!source || source.archiveKey !== origin.archiveKey) throw new Error('Choose the original 2Dope file for this shot.');
+  const layers = source.layers.filter((layer) => layer.id !== origin.layerId);
+  if (!layers.length) { toast('This shot has one drawings layer.'); return; }
+  const picked = await ask('Open another layer', 'This layer opens as a separate TieDown project.',
+    layers.map((layer) => ({ label: `${layer.name} · ${layer.drawings} drawings`, value: layer })), null);
+  if (!picked) return;
+  const w = busy('Reading drawings');
+  try {
+    const next = await layerToProject(source, picked.id, p.source.name, w.set);
+    next.name = `${source.file.name || p.name} · ${picked.name}`;
+    if (await load(next)) sourceArchive = source;
+  } finally { w.close(); }
+}
+
+async function openLayerDraft(draft: LayerDraft, archiveKey: string): Promise<Project> {
+  const zip = await listZip(draft.archive);
+  try {
+    const project = await openProject(zip.entries);
+    const origin = project.source.twoDope;
+    if (origin?.archiveKey !== archiveKey || origin.layerId !== draft.id) throw new Error('This saved layer belongs to a different source shot.');
+    return project;
+  } finally { await zip.close(); }
+}
+
+async function switchWorkingLayer(original?: File): Promise<void> {
+  const p = app.project, origin = p?.source.twoDope;
+  if (!p || !origin?.archiveKey) return;
+  const found = original && await inspect([original]);
+  if (found && (found.kind !== '2dope' || found.file.archiveKey !== origin.archiveKey)) {
+    throw new Error('Choose the original 2Dope file for this scene.');
+  }
+  if (found?.kind === '2dope') sourceArchive = found.file;
+  const source = sourceArchive?.archiveKey === origin.archiveKey ? sourceArchive : undefined;
+  const drafts = p.layerDrafts ?? [];
+  const connect = () => { sourceAction = 'switch'; sourcePicker.click(); };
+  if (!source && !drafts.length) { connect(); return; }
+  const layers = source ? source.layers.filter((layer) => layer.id !== origin.layerId) : drafts;
+  if (!layers.length) { toast('This shot has one editable drawings layer.'); return; }
+  app.stop();
+  const choices = layers.map((layer) => ({ label: layer.name, value: { id: layer.id } }));
+  const choice = await ask('Which layer do you want to edit?', 'Each layer keeps its own fills, lights and approvals in this TieDown project.',
+    [...choices, ...(!source ? [{ label: 'Connect original 2Dope file', value: { id: '' } }] : []),
+      { label: 'Cancel', value: null }], null);
+  if (!choice) return;
+  if (!choice.id) { connect(); return; }
+  const pick = layers.find((layer) => layer.id === choice.id)!;
+  const currentFrame = origin.firstFrame + app.frame, currentMode = app.mode, contextOn = app.sceneContextOn;
+  const revision = app.revision;
+  const w = busy('Switching layers');
+  try {
+    const draft = drafts.find((other) => other.id === pick.id);
+    const next = draft ? await openLayerDraft(draft, origin.archiveKey) : await layerToProject(source!, pick.id, p.source.name, w.set);
+    const sceneName = p.layerSceneName ?? source?.file.name ?? p.source.name.replace(/\.2dope$/i, '');
+    if (!draft) next.name = `${sceneName} · ${pick.name}`;
+    next.layerSceneName = sceneName;
+    const archive = await saveProject({ ...p, layerDrafts: undefined, layerSceneName: undefined });
+    if (archive.size > LIMITS.file) throw new Error('This layer is too large to keep in a shared project. Open the other layer as a separate project.');
+    const previousName = origin.layerName ?? source?.layers.find((layer) => layer.id === origin.layerId)?.name ?? p.name;
+    next.layerDrafts = [...drafts.filter((other) => other !== draft), { id: origin.layerId, name: previousName, archive }];
+    if (app.project !== p || app.revision !== revision) throw new Error('The current layer changed during the switch. Try again.');
+    app.load(next);
+    app.revision = revision + 1;
+    app.dirty = true;
+    app.setFrame(currentFrame - next.source.twoDope!.firstFrame);
+    app.setMode(currentMode);
+    ws.reset();
+    document.title = `${sceneName} · TieDown`;
+    try { await checkpoint(); } catch { toast('The layers are open. Export a project copy to save the changes.'); }
+    if (contextOn && source) await showSceneContext();
+  } finally { w.close(); }
+}
+
+async function refreshSource(file: File): Promise<void> {
+  const current = app.project, origin = current?.source.twoDope;
+  if (!current || !origin) return;
+  const found = await inspect([file]);
+  if (found.kind !== '2dope') throw new Error('Choose the revised 2Dope source project.');
+  const source = found.file;
+  if (source.archiveKey === origin.archiveKey) { toast('This is already the source for this project.'); return; }
+  let layer = source.layers.find((candidate) => candidate.id === origin.layerId);
+  if (!layer) {
+    if (!source.layers.length) throw new Error('The revised shot has no drawings to match.');
+    layer = await ask('Which layer was revised?', 'Choose the drawings layer to compare with this TieDown project.',
+      source.layers.map((candidate) => ({ label: candidate.name, value: candidate })), undefined);
+    if (!layer) return;
+  }
+  const w = busy('Matching revised drawings');
+  let result: ReturnType<typeof refreshTwoDopeProject>;
+  let missingDrafts = 0, refreshedDrawings = 0, flaggedDraftDrawings = 0;
+  try {
+    result = refreshTwoDopeProject(current, await layerToProject(source, layer.id, found.name, w.set));
+    const layerDrafts: LayerDraft[] = [];
+    for (const draft of current.layerDrafts ?? []) {
+      const revised = source.layers.find((candidate) => candidate.id === draft.id && candidate.id !== layer.id);
+      if (!revised) { missingDrafts++; continue; }
+      const old = await openLayerDraft(draft, origin.archiveKey!);
+      const rematched = refreshTwoDopeProject(old, await layerToProject(source, revised.id, found.name, w.set));
+      const archive = await saveProject(rematched.project);
+      if (archive.size > LIMITS.file) throw new Error('A revised layer is too large to save in this project.');
+      layerDrafts.push({ id: revised.id, name: revised.name, archive });
+      refreshedDrawings += rematched.matched;
+      flaggedDraftDrawings += rematched.flagged;
+    }
+    if (layerDrafts.length) {
+      result.project.layerDrafts = layerDrafts;
+      result.project.layerSceneName = `${current.layerSceneName ?? source.file.name} · Revised`;
+    }
+  }
+  finally { w.close(); }
+  const copy = await ask('Review source refresh', h('div', {},
+    h('p', {}, `${result.matched} of ${result.project.drawings.length} drawings matched. ${result.flagged} need review in Check.`),
+    result.skippedKeys ? h('p', {}, `${result.skippedKeys} lighting key${result.skippedKeys === 1 ? '' : 's'} need a new match.`) : null,
+    result.project.layerDrafts?.length ? h('p', {}, `Other layers kept ${refreshedDrawings} matched drawings and have ${flaggedDraftDrawings} to review.`) : null,
+    missingDrafts ? h('p', {}, `${missingDrafts} layer${missingDrafts === 1 ? '' : 's'} could not be matched and will stay in the original project.`) : null,
+    h('p', {}, 'This opens a revised copy alongside your current project.')), [
+    { label: 'Cancel', value: false }, { label: 'Open revised copy', value: true, primary: true },
+  ], false);
+  if (copy && await load(result.project)) { sourceArchive = source; app.setMode('check'); }
+}
+
 async function save(): Promise<void> {
   const p = app.project;
   if (!p) return;
@@ -217,7 +469,7 @@ async function save(): Promise<void> {
   try {
     const blob = await saveProject(p);
     if (app.project !== p || app.revision !== revision) throw new Error('The project changed during export. Try saving again.');
-    download(blob, projectFilename(p.name));
+    download(blob, projectFilename(p.layerSceneName ?? p.name));
     await checkpoint(blob).catch(() => undefined);
     if (app.project === p && app.revision === revision) {
       app.dirty = false;
@@ -247,13 +499,13 @@ function checkpoint(archive?: Blob): Promise<void> {
   const p = app.project, current = active, requestedRevision = app.revision;
   if (!p || !current || current.revision === requestedRevision) return Promise.resolve();
   const job = saveQueue.then(async () => {
-    if (active !== current || current.revision === app.revision) return;
+    if (active !== current || app.project !== p || current.revision === app.revision) return;
     const revision = app.revision;
     const blob = archive && revision === requestedRevision ? archive : await saveProject(p);
     // Only commit an archive that represents one revision of this project.
-    if (active !== current || app.revision !== revision) return;
+    if (active !== current || app.project !== p || app.revision !== revision) return;
     const preview = projectPreview(p);
-    const saved = await writeLibraryProject({ id: current.id, name: p.name, frames: totalFrames(p), origin: current.origin, preview }, blob, current.saved);
+    const saved = await writeLibraryProject({ id: current.id, name: p.layerSceneName ?? p.name, frames: totalFrames(p), origin: current.origin, preview }, blob, current.saved);
     current.revision = revision;
     current.saved = saved.saved;
   });

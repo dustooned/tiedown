@@ -51,12 +51,16 @@
           <tr><td><b>.2dope</b> from 2Dope</td><td>You pick the drawings layer with the character line art. Its timing and existing paint come across, including gradients and soft edges. TieDown links up to 24 imported colours to editable swatches.</td></tr>
           <tr><td><b>Numbered pictures</b> (PNG, JPG, WebP)</td><td>Select them all. They are sorted by the number in the name (<code>walk_2</code> before <code>walk_10</code>). Missing numbers are reported before anything opens.</td></tr>
           <tr><td><b>A ZIP</b> of pictures</td><td>Opened in place. Hidden system files are skipped. If the ZIP has a <code>lines</code> folder, that folder is used.</td></tr>
+          <tr><td><b>Picture folder</b></td><td>Open the folder from Home. TieDown matches numbered <code>line</code>, <code>color</code> and <code>matte</code> files. A colour plane takes priority when both colour and matte are available.</td></tr>
+          <tr><td><b>MP4, MOV, M4V or WebM</b></td><td>Choose a frame rate and whether to lift the white background. Your browser needs to decode the video codec in the file.</td></tr>
+          <tr><td><b>GIF, SVG, PDF, PSD or OpenRaster</b></td><td>GIF preserves frame delays. SVG opens as a raster drawing. PDF opens as a numbered sequence of page images. PSD and OpenRaster can bring in layers named Line and Color as separate planes. Other artwork is flattened on import.</td></tr>
           <tr><td><b>.tiedown</b> project</td><td>Everything comes back: swatches, fills, shapes, keys, flags and approvals.</td></tr>
         </table>
         <p><b>Holds.</b> When the same imported picture repeats, TieDown joins the repeats into one drawing held for several frames, so you colour it once. The timeline shows each drawing as wide as it is held. Use <em>Shorter</em> or <em>Longer</em> in Open to adjust picture holds. Holds from a 2Dope shot are locked. Edit those in 2Dope.</p>
         <p><b>White backgrounds.</b> Fill finds lines by how see-through the picture is. A picture with a solid white background has its white lifted off automatically, keeping the true line colour at soft edges. You will see a note when this happens.</p>
         <p><b>Overlapping ink.</b> The sample hides rear strokes where the hair and face overlap. When separate 2Dope layers or masks make up your visible outlines, you can export a combined line-only picture sequence from 2Dope and open it as one shot.</p>
-        <div class="tip warn"><b>Vector lines from 2Dope.</b> This beta shows the painted (pixel) line of each 2Dope drawing. If your drawings use vector strokes, TieDown tells you; flatten them in 2Dope first.</div>
+        <p><b>Vector lines from 2Dope.</b> TieDown renders the vector pose on each drawing and keeps the native vectors in the return copy. Vector tweens play in 2Dope. Choose <em>Open another 2Dope layer</em> to work on a separate character project.</p>
+        <p><b>Revised source.</b> <em>Refresh source</em> compares drawing artwork and opens a separate revised project. It carries matched edits and flags changed drawings or lighting keys that need review.</p>
 
         <h2 id="fill"><span data-icon="fill"></span> 2 Fill</h2>
         <span data-art="fillStep"></span>
@@ -73,10 +77,13 @@
 
         <h3 id="swatches">Swatches and parts</h3>
         <p>Change a swatch's colour and every drawing that uses it changes at once. Paint imported from 2Dope also keeps colours and transparency outside the initial swatches. Use <em>Pick</em> to make a swatch from another imported colour. Rename swatches after the parts they paint (Skin, Hair, Coat): those names are what lights use later to stay inside a part. Press <kbd>1</kbd> to <kbd>9</kbd> to choose a swatch. The <span data-icon="gradient"></span> button gives a swatch a straight or round gradient across each part.</p>
+        <p>Use <em>This drawing only</em> to give the selected swatch its own colour or gradient on this drawing and its holds. In <em>Edit matte</em>, add or subtract with the lasso, grow or shrink a swatch one pixel at a time, or feather its edge inward. Growth preserves neighbouring swatches.</p>
 
         <h3 id="reference">View Reference</h3>
         <p>In Fill or Light, use <em>View Reference</em> on the tool rail. Choose or drop one PNG, JPG or WebP in the Reference panel. Use Fit, 2× or 4×, then drag the zoomed image to pan. On smaller screens, drag the panel title to move it out of the way.</p>
         <p>Use the reference eyedropper to tap a colour, or press <em>Suggest Swatches</em> to add a short palette. Opening the reference keeps your current palette. The image travels with the <code>.tiedown</code> save and stays out of PNG exports and the returned 2Dope precomp.</p>
+        <p>In Fill or Light, open <em>Scene background</em> and turn on <em>Show live 2Dope scene</em>. The original foreground and background play around the layer you’re editing. Paint and light edits stay on that layer. After reopening a saved project, reconnect its original 2Dope file if TieDown asks for it. You can also show a scene colour or a still image while working in isolation. Send previews the editable artwork on its own.</p>
+        <p>Use <em>Switch 2Dope layer</em> in the top bar to work on another character in the same project. TieDown keeps each layer’s fills, light keys and approvals and moves to the corresponding scene frame when that layer covers it. One <code>.tiedown</code> save holds all the layers you’ve edited. Use the original file to add a new layer or display the live scene again. Other layers in the live view use their source artwork until selected for editing.</p>
 
         <h3 id="repeat">Repeating fills</h3>
         <p>Fill one drawing, then press <em>Repeat fills on later drawings</em>. TieDown looks for the same parts on following drawings. Running Repeat again revises its own fills and preserves hand edits, erasures and approved drawings. Check compares against your last approved drawing, using the starting drawing until there is an approval.</p>
@@ -106,14 +113,16 @@
           <tr><td><b>Rim</b></td><td>A bright edge from behind.</td><td>Screen</td></tr>
           <tr><td><b>Bounce</b></td><td>Warm light reflected from the ground.</td><td>Screen</td></tr>
           <tr><td>More: Occlusion, Highlight</td><td>Contact darks and small shines.</td><td>Multiply, Screen</td></tr>
+          <tr><td>More: Transmission</td><td>Coloured light through a thin or translucent part. It can stay inside the Shadow pass.</td><td>Screen</td></tr>
         </table>
 
         <h3 id="shapes">Shapes and parts</h3>
         <p>Choose a light and the part it stays inside (<em>Stays inside</em>). Drag with <kbd>C</kbd> for a circle or <kbd>R</kbd> for a square. With <kbd>P</kbd>, tap for a sharp corner or drag as you place a point to make a curve. Choose a limit of 4, 6, 8 or 12 points. Tap <em>Finish</em>, tap the first point again, or press <kbd>Enter</kbd> after placing at least three points. Use <em>Remove last point</em> or <kbd>Backspace</kbd> before closing.</p>
         <p>The shape is clipped to its part, so a shadow on the face stays off the collar even when the outline crosses the line. Choose <em>Cut away</em> before drawing to make a shape that removes light.</p>
-        <p>Turn on <em>Affect ink</em> for a light to shade the existing strokes where that light reaches them. For a visible darkening, tint pure-black ink first with <em>Ink colour</em> in Fill. The Line and Combined PNG sequences include ink lighting.</p>
+        <p>Turn on <em>Affect ink</em> for a light to shade the existing strokes where that light reaches them. For a visible darkening, tint pure-black ink first with <em>Ink colour</em> in Fill. The Line and Combined PNG sequences and the returned 2Dope raster Line include ink lighting.</p>
         <p><b>Snap to line.</b> With Points or Corners, a teal ring shows where a nearby drawn line will catch the corner. Hold <kbd>Alt</kbd> or <kbd>Option</kbd> for free placement on a computer, or turn off <em>Snap to line</em> in Light on any device.</p>
         <p>Each shape has its own <b>edge softness</b> (0 is a hard cel edge) and <b>strength</b>. The light itself has an overall strength and colour.</p>
+        <p>Use <em>Part view</em> under Compare to see the selected part in white. In <em>Shadow tones and fill</em>, choose <em>By swatch</em> to set a shadow tone for the selected part or generate tones for the whole palette. <em>Shadow fill</em> lifts shadows toward the base colour. Save and load reusable colour presets in <em>Light appearance</em>, where you can also change how the light blends.</p>
         <h3 id="directional-edge">Directional Edge</h3>
         <p>For a Shadow shape clipped to a named part, select the shape and turn on <em>Directional Edge</em>. Set <em>Angle</em> to aim the taper (0° right, 90° down), <em>Distance</em> for how far it extends, and <em>Softness</em> for how gradually it fades. Distance and Softness use drawing pixels. Turn Directional Edge off to return to the shape's regular edge softness. TieDown clips the finished taper to the part.</p>
         <h3 id="light-gradient">Gradient fill</h3>
@@ -122,22 +131,28 @@
         <h3 id="keys">Keys</h3>
         <p>Keys sit on drawings, so the shadow holds for as long as the drawing does. Use <em>Move</em> (<kbd>V</kbd>) to drag the whole shape. With <em>Corners</em> (<kbd>Q</kbd>), select a point and choose <em>Make smooth</em> or <em>Make sharp</em>. Drag the point or an amber curve handle to key that pose. The solid line follows the shape and the dotted line shows the approximate reach of its fade before it is clipped to the part. Drag the blue handle to set softness. For a straight gradient, drag its end colour on the canvas to change the angle. Press <kbd>Esc</kbd> during a drag to cancel it.</p>
         <p>Press <kbd>K</kbd> to add or remove a key on the current drawing. In the timeline, drag a <span data-icon="key"></span> key to another drawing.</p>
+        <p>For an uneven fade, select an outline point in <em>Corners</em> and set its <em>Point feather</em>. The dotted guide follows each point’s fade. Use <em>Shape clipping and links</em> to change a shape's part, borrow softness from another shape, or point its angle to the opposite side of another shape.</p>
+        <p>Use <em>Move during this hold</em> to set where a selected shape ends on the last frame of a hold. The line and colour cels keep their original timing. In <em>Light texture</em>, choose one greyscale picture for a steady pattern or a numbered set to step through as the drawings change. The pattern follows the light shape. Dark areas reduce the light.</p>
         <div class="tip"><b>Compare.</b> <em>Before</em> (<kbd>U</kbd>) hides all light so you can flip between flat and lit.</div>
         <h3 id="suggest-shadows">Suggest shadows</h3>
         <p>Choose a named part before you draw a Shadow shape. At that shape's last key, approve the drawing in Check. Return to Light, select the shape, and choose <em>Suggest shadows</em>. TieDown follows the part on later unapproved drawings, and Check shows the current and suggested shadows side by side.</p>
         <p>Accept, skip, or choose <em>Edit in Light</em> to position the shape by hand. Accepting changes the shadow for that held drawing. The original keys, ink and fills stay editable. A manual key at the target takes priority. Pending suggestions stay in your saved project. Exports use the accepted shadows.</p>
+        <p>Turn on <em>Track part between keys</em> for a clipped shape to have it follow its part from the last manual key. If TieDown loses the part, <em>Scan shot</em> lists the tracking gap in Check. Open that gap in Light and add a key. Ambient and Rim also offer a starting outline with <em>Suggest shape</em>.</p>
 
         <h2 id="send"><span data-icon="send"></span> 5 Send</h2>
         <span data-art="sendStep"></span>
         <p>Choose which layers to export and the frame range, then press <em>PNG layers (ZIP)</em>. Inside you get a folder per layer (line, colour, each light) with matching frame numbers, an optional combined folder, and a <code>README.txt</code> listing the stacking order, blend modes and opacities for your editor or compositor.</p>
         <p>Press <em>Save project</em> (<kbd>Ctrl</kbd>+<kbd>S</kbd>) or use <em>Export .tiedown</em> on Home to download an editable copy. TieDown saves changes to this browser every minute and when you return Home. Keep your original <code>.2dope</code> file for sending the shot back to 2Dope.</p>
         <p>Projects with curved light points need a TieDown version that supports curves. Older <code>.tiedown</code> files open with the outlines and lighting they were saved with.</p>
-        <p><b>Back to 2Dope.</b> For a shot opened from a <code>.2dope</code>, this downloads a separate copy with a TieDown precomp above the original drawing layer. The precomp holds Line, Color and Shadow over the whole imported layer. Use their switches to control what is visible when you open the copy. If you reopened a TieDown project, choose the original <code>.2dope</code> when prompted.</p>
-        <div class="tip warn"><b>Coming next.</b> MP4 export and video import are planned for the next betas.</div>
+        <p><b>Back to 2Dope.</b> The returned copy holds Line, Color and the light passes over the whole imported layer. When Lit side uses Soft Light and Color is enabled, TieDown bakes that pass into Color. Set <em>Preview format</em> to 2Dope to inspect the returned passes. The export switches also control which lights are baked into raster ink. If you reopened a TieDown project, choose the original <code>.2dope</code> when prompted.</p>
+        <p>Use <em>Add to or update a returned 2Dope copy</em> to keep the surrounding layers and edits from a previous export. The new download can add lighting for another character or replace this character’s TieDown layer. Replaced precomps stay in the project bin.</p>
+        <p><b>MP4 and GIF.</b> Video and GIF export flatten the selected layers onto white for the chosen range. GIF fits within 480 pixels and uses a reduced palette. MP4 preserves the shot speed and may pad an odd dimension by one pixel for encoding.</p>
+        <p><b>More export formats.</b> PSD and OpenRaster export the current frame with its selected layers and a merged preview. Sprite sheet export packages the selected range as transparent PNG sheets with a <code>frames.json</code> file listing the frame rectangles in order.</p>
 
         <h2 id="styles"><span data-icon="styles"></span> Screen styles</h2>
         <span data-art="styles"></span>
         <p>The style menu in the top bar changes how much is on screen, like 2Dope. It never removes a feature.</p>
+        <p>Use <em>Customize workspace</em> in Open to move the settings, hide tool labels or hide step tips on this device. When Home says <em>Available offline</em>, you can reopen this build in the same browser without a connection.</p>
         <table>
           <tr><td><b>Minimal</b></td><td>Canvas first. Icons only; the panel hides behind a button.</td></tr>
           <tr><td><b>Simple</b></td><td>The default. Labelled tools, one side panel, a "how" card for each step.</td></tr>

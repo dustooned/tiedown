@@ -10,6 +10,12 @@ export function hexRgb(hex: string): number {
   return parseInt(value.length === 3 ? value.split('').map((x) => x + x).join('') : value, 16);
 }
 
+export function automaticShadowTone(base: string): string {
+  const rgb = hexRgb(base), channels = [rgb >> 16, (rgb >> 8) & 255, rgb & 255];
+  const grey = channels[0]! * .2126 + channels[1]! * .7152 + channels[2]! * .0722;
+  return '#' + channels.map((value) => Math.round((value * .72 + grey * .28) * .63).toString(16).padStart(2, '0')).join('');
+}
+
 /** Paint retains source opacity where it still points to the original pigment. New paint is solid. */
 export function paintAlpha(code: number, source: Uint8ClampedArray | undefined, offset: number, sourceRgb?: number): number {
   if (!code) return 0;
@@ -23,10 +29,15 @@ export function paintAlpha(code: number, source: Uint8ClampedArray | undefined, 
 export function preservesSourceFill(drawing: Drawing, swatches: readonly Swatch[]): boolean {
   const source = drawing.sourceFill?.image.data;
   if (!source) return false;
-  const unchanged = new Map(swatches.filter((s) => !s.grad && s.sourceRgb === hexRgb(s.color)).map((s) => [s.id, s.sourceRgb]));
+  const unchanged = new Map<number, number>();
+  for (const s of swatches) {
+    const look = drawing.paintLooks?.[s.id] ?? s;
+    if (!look.grad && s.sourceRgb !== undefined && s.sourceRgb === hexRgb(look.color)) unchanged.set(s.id, s.sourceRgb);
+  }
   return drawing.paint.every((code, index) => {
     const offset = index * 4;
     if (!source[offset + 3]) return code === 0;
+    if (drawing.matteFeather?.[code]) return false;
     return code === ORIGINAL_PAINT || unchanged.get(code) === pixelRgb(source, offset);
   });
 }

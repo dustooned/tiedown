@@ -8,7 +8,7 @@ import { icon, type IconName } from './icons';
 const MAX_BYTES = 24 * 1024 * 1024;
 const MAX_PIXELS = 24_000_000;
 
-async function readBitmap(blob: Blob): Promise<ImageBitmap> {
+export async function readBitmap(blob: Blob): Promise<ImageBitmap> {
   if (blob.size > MAX_BYTES) throw new Error('Use a reference image under 24 MB.');
   const image = await createImageBitmap(blob);
   if (image.width * image.height <= MAX_PIXELS) return image;

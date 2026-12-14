@@ -6,6 +6,7 @@ import { icon, type IconName } from './icons';
 
 export interface HomeActions {
   open(): void;
+  openFolder(): void;
   sample(): void;
   tour(): void;
   manual(): void;
@@ -54,7 +55,8 @@ export function homeScreen(a: HomeActions, projects: LibraryProject[], libraryUn
             h('p', {}, libraryUnavailable ? 'You can still open shots and export project copies.' :
               'Drop a .tiedown, .2dope, picture sequence or ZIP here.'),
             h('button', { type: 'button', class: 'btn', onclick: a.open }, 'Browse files')),
-        h('footer', { class: 'home-foot' }, 'Projects are saved in this browser. Export a copy to back up or move a shot.')),
+      h('footer', { class: 'home-foot' }, 'Projects are saved in this browser. Export a copy to back up or move a shot.',
+        h('span', { class: 'offline-ready muted', hidden: !navigator.serviceWorker?.controller }, ' · Available offline'))),
       h('aside', { class: 'home-learn', 'aria-labelledby': 'learn-heading' },
         h('h2', { id: 'learn-heading' }, 'Get started'),
         h('button', { type: 'button', class: 'card home-sample', onclick: a.sample },
@@ -62,6 +64,7 @@ export function homeScreen(a: HomeActions, projects: LibraryProject[], libraryUn
           h('span', { class: 'sample-info' }, icon('play'), h('span', {}, h('strong', {}, 'Try the sample'), h('small', {}, 'A head turn to fill and light')))),
         h('div', { class: 'home-links' },
           link('open', 'Open a shot', a.open),
+          link('open', 'Open a picture folder', a.openFolder),
           link('tour', 'Take the tour', a.tour),
           link('book', 'Read the manual', a.manual)))));
 }

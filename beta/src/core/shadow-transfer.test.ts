@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { newProject, type Shape } from './project';
-import { connectedPart, shadowSuggestionApplies, warpShadows } from './shadow-transfer';
+import { newProject, placedPoints, setKey, type Shape } from './project';
+import { connectedPart, shadowSuggestionApplies, trackedLight, trackedPose, warpShadows } from './shadow-transfer';
 
 function shot() {
   const p = newProject('Shadows', 32, 24);
@@ -45,5 +45,20 @@ describe('shadow suggestions', () => {
     expect(shadowSuggestionApplies(p, accepted, shape)).toBe(true);
     shape.keys.push({ at: 1, dx: 2, dy: 0, scale: 1 });
     expect(shadowSuggestionApplies(p, accepted, shape)).toBe(false);
+  });
+
+  it('tracks from the earlier key, keeps manual placements, and reports a lost matte after an edit', () => {
+    const { p, shape } = shot();
+    shape.tracking = true;
+    expect(trackedLight(p, shape, 0)).toBeUndefined();
+    expect(trackedLight(p, shape, 1)?.points).toEqual([[16, 5], [22, 5], [22, 14], [16, 14]]);
+    const pose = trackedPose(p, shape, 1);
+    expect(placedPoints(shape, 1, pose)).toEqual(trackedLight(p, shape, 1)?.points);
+    setKey(shape, { ...pose, dx: pose.dx + 1 });
+    expect(trackedLight(p, shape, 1)).toBeUndefined();
+    expect(trackedLight(p, shape, 2)?.points[0]).toEqual([19, 5]);
+    p.drawings[2]!.paint.fill(0);
+    p.drawings[2]!.rev++;
+    expect(trackedLight(p, shape, 2)).toBeNull();
   });
 });

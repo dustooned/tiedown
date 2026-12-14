@@ -176,7 +176,7 @@ Following the part's matte should handle movement, size and tilt. Head turns wil
 
 TieDown opens and saves `.2dope` files, so line, fill, layers and timing are read directly.
 
-**Pick the layers.** A shot may have a background, two characters and effects. The student chooses which layers to fill and light. The rest show as reference and are not changed.
+**Pick the layers.** In Fill or Light, turn on **Show live 2Dope scene** to see the original layers play around the working character in their native order. **Switch 2Dope layer** moves between editable characters in one TieDown project and preserves their individual work. The original is needed for live context or adding a layer. Saved layers can be switched offline. Send can add each finished character to the same returned copy.
 
 Each chosen layer stays a plain layer, unchanged and hidden. Its own **TieDown** precomp sits directly above it, holding line, light layers and color.
 
@@ -191,7 +191,7 @@ Each chosen layer stays a plain layer, unchanged and hidden. Its own **TieDown**
 
 **Preserve imported paint.** The beta keeps gradients, soft edges, transparency and colors outside the initial 24 editable swatches. An untouched drawing reuses the original fill PNG when sent back to 2Dope. Older TieDown projects keep their saved edits and palette. Paint the old importer discarded can be recovered from the original `.2dope` through a separate recovery workflow.
 
-The beta can export a new `.2dope` copy with Line, Color and Shadow in a precomp. The original layer is kept and hidden in the copy. Chrome downloads from seven local student shots passed 2Dope's project reader, and one copy opened through its normal import screen. A targeted test passed for an existing clipped layer above the original and for keyed position. Other light passes still travel as PNG layers. Updating an existing TieDown precomp and rematching revised sources are future work.
+The beta can export a new `.2dope` copy with Line, Color and the light passes in a precomp. The original layer is kept and hidden in the copy. Chrome downloads from seven local student shots passed 2Dope's project reader, and one copy opened through its normal import screen. A targeted test passed for an existing clipped layer above the original and for keyed position. Enabled Affect ink passes travel in the raster Line, with independent cels when the same source drawing appears under different light keys. Refresh source makes a distinct TieDown project. Send can replace a precomp in a returned copy and retain the old precomp in its bin.
 
 ## Separate layers
 
@@ -268,12 +268,31 @@ If time runs short, drop step 7, then step 6. If the core itself looks at risk, 
 
 **Lighting review proof:** the planted shadow jump on the 72-frame student shot opens frames 11 and 12 at the same crop and loops frames 6–17. Edit light key opens the selected Shadow shape at frame 12. A dismissal survived rescanning and reopening, and Restore flag brought it back. On a second student shot with a blink, a steady hood shadow produced no lighting flags. A planted flicker on the blink was flagged once at frame 13, and the loop included the recovery at frame 18. Both were tested in desktop Chrome. Repeat with students to see how easily they identify and fix the change.
 
+**Shaded ink round trip:** the 72-frame student shot returned to 2Dope with its 11-, 13-, and 48-frame holds. Each timeline frame selected the expected ink cel, and rendered ink on all three drawings matched the TieDown preview within canvas rounding, with identical stroke opacity. A 29-frame student shot reused one drawing at two light keys and got two different ink images. A separate trimmed fixture retained vector tweening and animated Line opacity. The original assets stayed byte-identical, and the Send download opened through 2Dope’s normal import in desktop Chrome.
+
+**Send preview proof:** the 2Dope preview matched six reopened frames on the 72-frame student shot in each of three settings. The settings covered all selected layers, Color off with lighting visible, and lighting off. Lit side is baked into Color with its Soft Light blend when both are enabled. The standalone Lit side pass is visible when Color is off.
+
+**Source refresh and update proof.** Unchanged drawings kept their fills, ownership, approvals and remapped keys. Changed and ambiguous drawings appeared in Check. Updating a returned copy preserved the surrounding layers and original assets, retained the previous precomp in the bin, and passed 2Dope’s desktop import.
+
+**Video proof.** A compressed 320 × 240 line-art clip at 24 fps passed white removal, Fill, Check, Light and MP4 export. The reopened MP4 measured 24 frames at 24 fps over one second. A local student video imported at 12 fps as 36 frames at 960 × 540. The class film editor still needs a check.
+
+**Scene and matte proof.** A background still reopened with a separate colour reference, showed in Fill and Light, and stayed out of Send and the PNG export. On a separate two-drawing fixture, a per-drawing gradient and inward matte feather survived reopening, preserved the neighbouring swatch and produced seven numbered PNGs with the expected holds.
+
+**More lighting proof.** On the 72-frame student shot, By swatch, Shadow fill, point feathering, Ambient, Rim, Bounce, Occlusion and Highlight matched the corresponding 2Dope Send preview at the same six frames. A tracking fixture moved to a matching matte, respected a manual key, and reported a gap when the matte disappeared.
+
+**Moving hold and multiple-character proof.** A textured shadow moved during the first student hold. After save and reopen, six combined PNGs from inside the hold matched the TieDown render. Six sampled 2Dope frames matched Send in each of three switch settings. A separate two-character source kept the first returned precomp when the second character was added.
+
+**Live scene proof.** A crossing hand moved in front of the working face at the correct source frame during a seven-frame held drawing. A fill click landed in the translated face and stayed editable beneath the hand. Two layers retained independent edits through a switch and reopened from one `.tiedown` without reconnecting the original. The live view also opened the layered 29-frame student blink shot and kept its 12-, 5- and 12-frame holds. Send stayed isolated to the working layer.
+
+**Additional formats and offline proof.** Desktop Chrome opened SVG, PSD, a two-page PDF, named OpenRaster layers and a numbered 2Dope sequence with its 30 fps manifest. A layered PSD and an OpenRaster frame reopened with named ink and colour. GIF reopened with its timing, a sprite sheet ZIP downloaded, and the production workspace reopened in Chrome with networking disabled.
+
 ## Classroom pilot
 
 1. Run a short shot through **Open → Fill → Check → Light → Send** on a lab PC and a physical iPad. Watch a student correct a flagged drawing, key a shadow through a head turn, and open the result back in 2Dope. Compare the result with the export preview.
 2. Check save and recovery in the middle of the shot. Save the `.tiedown` on the iPad, copy it and the original `.2dope` to the lab PC, reopen, and select the original when exporting. Check that editable swatches, fills, keys and any saved reference image travel with the project. Play and export a representative 10-second shot on both devices, and record any lost work, unreadable controls, playback stalls or memory failures.
 3. Before class, check what students see when importing a layer with vector lines or custom Fill settings. Explain any unsupported artwork or export settings at the point of use, with a path to prepare the shot in 2Dope.
 4. **Release check:** open a painted 2Dope shot with more than 24 colors, a gradient and a soft or transparent edge. Return a copy with no edits or new lighting. Compare the returned render with the original at matching frames, including a hold. A 24-frame stress fixture and a 23-frame student shot both passed pixel comparison in 2Dope's compositor after a TieDown save and reopen. Repeat the check on the classroom devices.
+5. The latest desktop Check run caught both planted lighting issues. It flagged the shadow jump at frame 12 and the blink flicker at frame 13, with zero lighting flags on the steady blink control. A simulated touch test on the hand-crossing fixture retained a brush correction, an erasure and the earlier approval after saving, reopening and repeating fills. These results cover the test shots. Classroom feedback and device checks are pending.
 
 Use what slows students down in the pilot to order the work on per-swatch shadow tones, automatic tracking and point-by-point feathering.
 
@@ -295,9 +314,9 @@ The browser hand-crossing fixture passed in Check. Compare highlighted the face 
 - Use the same light rendering path while paused, scrubbing, playing, and exporting. Compare matching frames in the step-4 and pilot checks with a soft edge clipped to a moving part, a gradient that changes across exposures, and a held drawing. Measure recomposition during the hold on classroom devices. [Moho 14.2 playback study](Moho-14-2-Render-Notes.md)
 - Try Snap to line on rough or faint ink during the pilot. One student shot passed the browser check. Rough sketches and a physical iPad still need a pass.
 
-## Later, only if needed
+## Optional delivery and effects
 
-PSD and OpenRaster export, sprite sheets, subsurface and translucent light (LAS has separate skin and non-skin subsurface types), light that moves during a held drawing, texture on a light: a grey picture sequence that breaks up a flat shadow, like the brush-stroke textures Klaus made in a separate tool (MOE) and added at compositing. Any texture must hold steady from frame to frame rather than boil, which MOE's page stresses.
+Send offers a layered PSD or OpenRaster for one frame and sprite sheets for the chosen range. Transmission is a clipped pass for translucent and subsurface colour accents. It can follow Shadow coverage. A shape can move during a held drawing while line and colour keep their holds. Greyscale light textures are fixed to the shape and can step through a short image sequence by drawing. Review this texture workflow on an extended shot during the pilot.
 
 ## Build notes
 

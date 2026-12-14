@@ -74,16 +74,17 @@ function lightSignature(probes: readonly Probe[]): string {
 }
 
 /** Identify large changes and prefer a one-drawing flicker when the next pose returns to the previous lighting. */
-export function lightingChanges(frames: readonly LightingFrame[]): LightChange[] {
+export function lightingChanges(frames: readonly LightingFrame[], ends: readonly (LightingFrame | undefined)[] = []): LightChange[] {
   const findings: LightChange[] = [];
   const flickerEnds = new Map<number, number>();
   for (let exposure = 1; exposure < frames.length; exposure++) {
     for (const [part, here] of frames[exposure]!) {
       if (flickerEnds.get(part) === exposure) continue;
-      const prev = frames[exposure - 1]!.get(part);
+      const prev = (ends[exposure - 1] ?? frames[exposure - 1]!).get(part);
       if (!prev || (compare(prev, here) ?? 0) < .18) continue;
       const next = frames[exposure + 1]?.get(part);
-      const returns = next && (compare(here, next) ?? 0) >= .18 && (compare(prev, next) ?? 1) <= .08;
+      const previousToReturn = ends[exposure]?.get(part) ?? here;
+      const returns = next && (compare(previousToReturn, next) ?? 0) >= .18 && (compare(prev, next) ?? 1) <= .08;
       if (returns) flickerEnds.set(part, exposure + 1);
       const kind = returns ? 'flicker' : 'jump';
       const signature = lightSignature(returns ? [prev, here, next] : [prev, here]);

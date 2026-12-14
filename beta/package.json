@@ -16,6 +16,8 @@
     "vitest": "^3.2.7"
   },
   "dependencies": {
-    "@zip.js/zip.js": "^2.25.0"
+    "@zip.js/zip.js": "^2.25.0",
+    "mediabunny": "1.61.4",
+    "pdfjs-dist": "6.4.299"
   }
 }

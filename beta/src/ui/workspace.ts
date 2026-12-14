@@ -3,17 +3,20 @@
  * timeline. Screen styles (Minimal, Simple, Studio, Classic) change only what is shown, never what
  * TieDown can do.
  */
-import { fadeOutline, outlinePoints, pathBounds, posedLightPath, setTangent, traceLightPath, type LightPath, type Point } from '../core/lightpath';
+import { fadeOutline, outlinePoints, pathBounds, pointFeatherOutline, setTangent, shiftDuringHold, traceLightPath, type LightPath, type Point } from '../core/lightpath';
 import type { PixelSpot } from '../core/pixel-check';
-import { moveCorner, setKey, supportsDirectionalEdge, type DirectionalEdge, type Gradient, type Key, type LightId, type Project, type Shape } from '../core/project';
+import { holdProgress, moveCorner, resolvedLightShape, setKey, supportsDirectionalEdge, type DirectionalEdge, type Gradient, type Key, type LightId, type Project, type Shape } from '../core/project';
 import { nearestInk } from '../core/snap';
-import { composeFrame, lineOf, makeCanvas, partView } from '../render/render';
+import { proposedLightPath } from '../core/shadow-transfer';
+import { composeFrame, inkLayer, lineOf, litInkLayer, makeCanvas, partView } from '../render/render';
+import { previewTwoDope } from '../render/twodope-preview';
+import type { SceneContext } from '../vendor/2dope-scene.js';
 import { MODE_TOOLS, type App, type Mode, type PixelFinding, type Tool } from './app';
 import { h, toast } from './dom';
 import { icon, type IconName } from './icons';
 import { renderPanel, type PanelHost } from './panels';
 import { STYLE_INFO, type ScreenStyle } from './prefs';
-import { ReferencePanel } from './reference';
+import { readBitmap, ReferencePanel } from './reference';
 import { Timeline } from './timeline';
 
 export const MODES: { id: Mode; label: string; icon: IconName; help: string }[] = [
@@ -61,6 +64,7 @@ export class Workspace {
   readonly el: HTMLElement;
   private readonly canvas = h('canvas', { class: 'stage-canvas', 'aria-label': 'Drawing' });
   private readonly stage = h('div', { class: 'stage' });
+  private readonly sceneStatus = h('div', { class: 'scene-status', role: 'status', hidden: true });
   private readonly workbench = h('div', { class: 'workbench' });
   private readonly rail = h('nav', { class: 'rail', 'aria-label': 'Tools' });
   private readonly panel = h('aside', { class: 'panel', 'aria-label': 'Settings' });
@@ -68,6 +72,13 @@ export class Workspace {
   private readonly timeline: Timeline;
   private readonly reference: ReferencePanel;
   private frameCanvas = makeCanvas(1, 1);
+  private sceneFill = makeCanvas(1, 1);
+  private sceneInk?: HTMLCanvasElement;
+  private sceneArtRevision = 0;
+  private sceneContext?: SceneContext;
+  private sceneOwner?: Project;
+  private drawingPlacement?: DOMMatrix;
+  private sceneWasVisible = false;
   private zoom = 1;
   private ox = 0;
   private oy = 0;
@@ -95,11 +106,14 @@ export class Workspace {
   private raf = 0;
   private needFrame = true;
   private renderedExposure = -1;
+  private renderedProgress = 0;
+  private sceneAsset?: Blob;
+  private sceneBitmap?: ImageBitmap;
 
   constructor(private readonly app: App, private readonly host: WorkspaceHost) {
     this.timeline = new Timeline(app, () => host.prefs.style === 'classic');
     this.reference = new ReferencePanel(app, () => this.setReferenceVisible(false, true));
-    this.stage.append(this.canvas);
+    this.stage.append(this.canvas, this.sceneStatus);
     this.workbench.append(this.stage, this.reference.el);
     this.el = h('div', { class: 'ws' }, this.top, h('div', { class: 'ws-main' }, this.rail, this.workbench, this.panel), this.timeline.el);
     app.on((what) => {
@@ -126,6 +140,7 @@ export class Workspace {
 
   /** Called when a new shot is loaded. */
   reset(): void {
+    this.setSceneContext();
     this.setReferenceVisible(false);
     this.fitted = false;
     this.selectedPoint = null;
@@ -137,10 +152,13 @@ export class Workspace {
   renderAll(): void {
     const style = this.host.prefs.style;
     if (!this.canViewReference()) this.setReferenceVisible(false);
+    const context = !!this.visibleScene();
+    if (context !== this.sceneWasVisible) { this.sceneWasVisible = context; this.fit(); }
     this.reference.sync();
     this.el.dataset.style = style;
     this.el.dataset.mode = this.app.mode;
     this.el.classList.toggle('panel-left', this.host.prefs.panelLeft);
+    this.el.classList.toggle('hide-tool-labels', !this.host.prefs.labels);
     this.el.classList.toggle('panel-closed', !this.panelOpen);
     this.topRender(); this.railRender(); this.panelRender(); this.timeline.render();
     this.schedule();
@@ -174,6 +192,7 @@ export class Workspace {
         ib('undo', 'Undo (Ctrl+Z)', () => { const l = app.undo(); if (l) toast(`Undid ${l}`); }),
         ib('redo', 'Redo (Ctrl+Shift+Z)', () => { const l = app.redo(); if (l) toast(`Redid ${l}`); }),
         ib('save', 'Save project (Ctrl+S)', this.host.save),
+        p.source.twoDope?.archiveKey && this.host.switchLayer ? ib('compare', 'Switch 2Dope layer', this.host.switchLayer) : null,
         styleSel,
         ib('tour', 'Take the tour', this.host.tour),
         ib('book', 'Manual', this.host.manual),
@@ -193,8 +212,8 @@ export class Workspace {
         onclick: () => app.setTool(t),
       }, icon(TOOL_INFO[t].icon), h('span', { class: 'tool-l' }, TOOL_INFO[t].label))),
       tools.length ? h('hr') : null,
-      view('onion', 'Onion', app.view.onion, () => { app.view.onion = !app.view.onion; app.emit('canvas'); this.railRender(); }),
-      view('grey', 'Grey', app.view.grey, () => { app.view.grey = !app.view.grey; app.emit('canvas'); this.railRender(); }),
+      app.mode !== 'send' ? view('onion', 'Onion', app.view.onion, () => { app.view.onion = !app.view.onion; app.emit('canvas'); this.railRender(); }) : null,
+      app.mode !== 'send' ? view('grey', 'Grey', app.view.grey, () => { app.view.grey = !app.view.grey; app.emit('canvas'); this.railRender(); }) : null,
       app.mode === 'light' ? view('compare', 'Before', app.view.unlit, () => { app.view.unlit = !app.view.unlit; app.emit('canvas'); this.railRender(); }) : null,
       this.canViewReference() ? h('button', {
         type: 'button', class: `tool view${this.reference.visible ? ' on' : ''}`,
@@ -208,10 +227,33 @@ export class Workspace {
 
   private canViewReference(): boolean { return this.app.mode === 'fill' || this.app.mode === 'light'; }
 
+  private visibleScene(): SceneContext | undefined {
+    if (this.sceneOwner === this.app.project && this.canViewReference() && !this.app.view.partView) return this.sceneContext;
+  }
+
+  setSceneContext(context?: SceneContext): void {
+    if (this.sceneContext === context) return;
+    this.sceneContext?.dispose();
+    this.sceneContext = context;
+    this.sceneOwner = context ? this.app.project ?? undefined : undefined;
+    this.app.sceneContextOn = !!context;
+    this.drawingPlacement = undefined;
+    this.sceneInk = undefined;
+    if (!context) this.sceneFill.width = this.sceneFill.height = 1;
+    if (this.app.project) this.app.emit('all');
+  }
+
+  refreshSceneContext(): void { this.schedule(); }
+
+  private get drawingZoom(): number {
+    const m = this.drawingPlacement;
+    return m ? this.zoom * Math.max(.0001, Math.sqrt(Math.abs(m.a * m.d - m.b * m.c))) : this.zoom;
+  }
+
   private setReferenceVisible(visible: boolean, refocus = false): void {
     if (this.reference.visible === visible) return;
     const previous = this.stage.getBoundingClientRect();
-    const p = this.app.project;
+    const p = this.visibleScene() ?? this.app.project;
     const fit = p && Math.min((previous.width - 48) / p.width, (previous.height - 48) / p.height);
     const centered = !!p && fit !== null && Math.abs(this.zoom - fit) < 0.001 &&
       Math.abs(this.ox - (previous.width - p.width * this.zoom) / 2) < 1 &&
@@ -233,12 +275,12 @@ export class Workspace {
 
   private panelRender(): void {
     const scroll = this.panel.scrollTop;
-    const open = [...this.panel.querySelectorAll('details')].map((d) => d.open);
+    const open = new Set([...this.panel.querySelectorAll('details[open] > summary')].map((d) => d.textContent));
     const app = this.app;
     const controls = app.mode !== 'light' || app.light.covers ? null : app.tool === 'pen' ? this.pointControls :
       app.tool === 'corners' && app.selected ? this.curveControls(app.selected) : null;
     this.panel.replaceChildren(renderPanel(app, this.host, controls, (finding, spot) => this.locatePixel(finding, spot)));
-    this.panel.querySelectorAll('details').forEach((d, i) => { if (open[i]) d.open = true; });
+    this.panel.querySelectorAll('details').forEach((d) => { if (open.has(d.querySelector('summary')?.textContent ?? '')) d.open = true; });
     this.panel.scrollTop = scroll;
   }
 
@@ -260,7 +302,7 @@ export class Workspace {
   }
 
   fit(): void {
-    const p = this.app.project;
+    const p = this.visibleScene() ?? this.app.project;
     if (!p) return;
     const r = this.stage.getBoundingClientRect();
     if (r.width < 10 || r.height < 10) return;
@@ -284,13 +326,26 @@ export class Workspace {
     const r = this.stage.getBoundingClientRect();
     const W = Math.max(1, Math.round(r.width * dpr)), H = Math.max(1, Math.round(r.height * dpr));
     if (this.canvas.width !== W || this.canvas.height !== H) { this.canvas.width = W; this.canvas.height = H; }
-    const exposure = app.ei;
+    const context = this.visibleScene();
+    if (!!context !== this.sceneWasVisible) { this.sceneWasVisible = !!context; this.fit(); this.needFrame = true; }
+    const exposure = app.ei, progress = app.mode === 'fill' ? 0 : holdProgress(p, exposure, app.frame);
     // A held exposure shares the same artwork across its timeline frames. Edits still invalidate it.
-    if (this.needFrame || exposure !== this.renderedExposure) {
-      if (this.frameCanvas.width !== p.width || this.frameCanvas.height !== p.height) this.frameCanvas = makeCanvas(p.width, p.height);
-      if (app.view.partView && app.mode === 'check') partView(p, exposure, app.part, this.frameCanvas);
-      else composeFrame(p, exposure, { color: true, line: true, lights: !app.view.unlit && app.mode !== 'fill' }, this.frameCanvas);
+    if (this.needFrame || exposure !== this.renderedExposure || progress !== this.renderedProgress) {
+      if (!context && (this.frameCanvas.width !== p.width || this.frameCanvas.height !== p.height)) this.frameCanvas = makeCanvas(p.width, p.height);
+      if (context) {
+        const lights = app.mode === 'light' && !app.view.unlit;
+        composeFrame(p, exposure, { color: true, line: false, lights, holdProgress: progress }, this.sceneFill);
+        this.sceneInk = lights ? litInkLayer(p, exposure, undefined, undefined, progress) : inkLayer(p, app.di);
+        this.sceneArtRevision++;
+      } else if (app.mode === 'send') {
+        const choice = app.exportChoice;
+        if (app.exportPreview === '2dope') previewTwoDope(p, exposure, choice, this.frameCanvas, progress);
+        else composeFrame(p, exposure, { color: choice.color, line: choice.line, lights: true, only: choice.lights,
+          background: app.exportPreview === 'mp4' || app.exportPreview === 'gif' ? '#fff' : undefined, holdProgress: progress }, this.frameCanvas);
+      } else if (app.view.partView && (app.mode === 'check' || app.mode === 'light')) partView(p, exposure, app.part, this.frameCanvas);
+      else composeFrame(p, exposure, { color: true, line: true, lights: !app.view.unlit && app.mode !== 'fill', holdProgress: progress }, this.frameCanvas);
       this.renderedExposure = exposure;
+      this.renderedProgress = progress;
       this.needFrame = false;
     }
     const x = this.canvas.getContext('2d')!;
@@ -298,19 +353,70 @@ export class Workspace {
     x.clearRect(0, 0, W, H);
     x.setTransform(dpr * this.zoom, 0, 0, dpr * this.zoom, dpr * this.ox, dpr * this.oy);
     const bg = BACKGROUNDS[this.host.prefs.background] ?? null;
-    if (bg) { x.fillStyle = bg; x.fillRect(0, 0, p.width, p.height); } else this.checker(x, p.width, p.height);
+    const page = context ?? p;
+    if (bg) { x.fillStyle = bg; x.fillRect(0, 0, page.width, page.height); } else this.checker(x, page.width, page.height);
+    this.canvas.style.filter = app.mode !== 'send' && app.view.grey ? 'grayscale(1)' : '';
+    if (context && this.sceneInk) {
+      const frame = p.source.twoDope!.firstFrame + app.frame - 1;
+      const limit = app.device.profile === 'lite' ? 960 : 1440;
+      const scene = context.draw(frame, this.sceneInk, this.sceneFill, this.sceneArtRevision, limit, app.playing);
+      x.imageSmoothingEnabled = true;
+      x.drawImage(scene.canvas, 0, 0, page.width, page.height);
+      const matrix = new DOMMatrix(context.placement(frame));
+      this.drawingPlacement = matrix;
+      const invertible = Math.abs(matrix.a * matrix.d - matrix.b * matrix.c) > 1e-8;
+      this.setSceneStatus(!invertible ? 'The selected layer has no visible scale on this frame.' : scene.loading ? 'Loading scene layers…' : '');
+      if (invertible) {
+        x.transform(matrix.a, matrix.b, matrix.c, matrix.d, matrix.e, matrix.f);
+        this.drawOnion(x, p, exposure);
+        this.overlay(x, p);
+      }
+      return;
+    }
+    this.drawingPlacement = undefined;
+    this.setSceneStatus('');
+    this.drawScene(x, p);
     x.shadowColor = 'rgba(0,0,0,.18)'; x.shadowBlur = 0;
-    if (app.view.onion && exposure > 0) {
+    this.drawOnion(x, p, exposure);
+    x.imageSmoothingEnabled = this.zoom < 2;
+    x.drawImage(this.frameCanvas, 0, 0);
+    this.overlay(x, p);
+  }
+
+  private setSceneStatus(text: string): void {
+    if (this.sceneStatus.textContent !== text) this.sceneStatus.textContent = text;
+    this.sceneStatus.hidden = !text;
+  }
+
+  private drawOnion(x: CanvasRenderingContext2D, p: Project, exposure: number): void {
+    const app = this.app;
+    if (app.mode !== 'send' && app.view.onion && exposure > 0) {
       const prev = p.exposures[exposure - 1]!.drawing;
       const tint = makeCanvas(p.width, p.height), t = tint.getContext('2d')!;
       t.drawImage(lineOf(p.drawings[prev]!), 0, 0);
       t.globalCompositeOperation = 'source-in'; t.fillStyle = '#c4523d'; t.fillRect(0, 0, p.width, p.height);
       x.globalAlpha = 0.35; x.drawImage(tint, 0, 0); x.globalAlpha = 1;
     }
-    x.imageSmoothingEnabled = this.zoom < 2;
-    x.drawImage(this.frameCanvas, 0, 0);
-    this.canvas.style.filter = app.view.grey ? 'grayscale(1)' : '';
-    this.overlay(x, p);
+  }
+
+  private drawScene(ctx: CanvasRenderingContext2D, p: Project): void {
+    const scene = this.app.view.scene && (this.app.mode === 'fill' || this.app.mode === 'light') ? p.scene : undefined;
+    const asset = scene?.still?.image;
+    if (asset !== this.sceneAsset) {
+      this.sceneBitmap?.close(); this.sceneBitmap = undefined; this.sceneAsset = asset;
+      if (asset) void readBitmap(asset).then((bitmap) => {
+        if (this.sceneAsset !== asset) { bitmap.close(); return; }
+        this.sceneBitmap = bitmap; this.schedule();
+      }, () => { if (this.sceneAsset === asset) toast('Could not show the background still.'); });
+    }
+    if (scene?.color) { ctx.fillStyle = scene.color; ctx.fillRect(0, 0, p.width, p.height); }
+    const bitmap = this.sceneBitmap;
+    if (bitmap) {
+      const scale = Math.min(p.width / bitmap.width, p.height / bitmap.height);
+      const width = bitmap.width * scale, height = bitmap.height * scale;
+      ctx.imageSmoothingEnabled = true;
+      ctx.drawImage(bitmap, (p.width - width) / 2, (p.height - height) / 2, width, height);
+    }
   }
 
   private checker(x: CanvasRenderingContext2D, w: number, h: number): void {
@@ -324,24 +430,24 @@ export class Workspace {
     const app = this.app;
     if (app.mode === 'check' && !app.playing && !app.view.partView) this.drawPixelFindings(x);
     const snap = this.host.prefs.snapToLine && app.mode === 'light' ? this.snapPreview : null;
-    const lw = 1.5 / this.zoom;
+    const lw = 1.5 / this.drawingZoom;
     x.lineWidth = lw;
     if (app.mode === 'light' && !app.playing) {
       for (const s of p.shapes.filter((q) => q.light === app.lightId)) {
-        const selected = s.id === app.shape, path = posedLightPath(s, app.ei);
+        const selected = s.id === app.shape, path = shiftDuringHold(proposedLightPath(p, s, app.ei), s, app.ei, this.renderedProgress);
         if (!path.points.length) continue;
-        if (selected) this.drawLightGuides(x, s, path);
+        if (selected) this.drawLightGuides(x, resolvedLightShape(p, s), path);
         traceLightPath(x, path);
         x.setLineDash([]);
         x.strokeStyle = selected ? (s.remove ? '#ff9182' : '#f2a541') : 'rgba(140,175,255,.78)';
-        x.lineWidth = (selected ? 2 : 1.25) / this.zoom;
+        x.lineWidth = (selected ? 2 : 1.25) / this.drawingZoom;
         x.stroke();
         if (app.tool === 'corners' && selected) {
           const index = this.selectedPoint?.shape === s.id ? this.selectedPoint.index : -1;
           const handles = this.tangentHandles(path, index), point = path.points[index];
           if (handles && point) {
             x.beginPath(); x.moveTo(...handles[0]); x.lineTo(...point); x.lineTo(...handles[1]);
-            x.strokeStyle = '#f2a541'; x.lineWidth = 1 / this.zoom; x.stroke();
+            x.strokeStyle = '#f2a541'; x.lineWidth = 1 / this.drawingZoom; x.stroke();
             handles.forEach((p) => this.drawHandle(x, p, '#ffdc96', 4));
           }
           path.points.forEach((p, i) => this.drawHandle(x, p, i === index ? '#fff0c4' : '#f2a541', i === index ? 5.5 : 4.25));
@@ -372,12 +478,12 @@ export class Workspace {
           handles.forEach((p) => this.drawHandle(x, p, '#ffdc96', 4));
         }
       }
-      for (const [a, b] of this.pen) { x.fillStyle = '#f2a541'; x.fillRect(a - 3 / this.zoom, b - 3 / this.zoom, 6 / this.zoom, 6 / this.zoom); }
+      for (const [a, b] of this.pen) { x.fillStyle = '#f2a541'; x.fillRect(a - 3 / this.drawingZoom, b - 3 / this.drawingZoom, 6 / this.drawingZoom, 6 / this.drawingZoom); }
     }
     if (snap) {
-      x.beginPath(); x.arc(snap[0], snap[1], 8 / this.zoom, 0, Math.PI * 2);
-      x.lineWidth = 4 / this.zoom; x.strokeStyle = '#26242d'; x.stroke();
-      x.lineWidth = 2 / this.zoom; x.strokeStyle = '#68dfcf'; x.stroke();
+      x.beginPath(); x.arc(snap[0], snap[1], 8 / this.drawingZoom, 0, Math.PI * 2);
+      x.lineWidth = 4 / this.drawingZoom; x.strokeStyle = '#26242d'; x.stroke();
+      x.lineWidth = 2 / this.drawingZoom; x.strokeStyle = '#68dfcf'; x.stroke();
     }
     if (this.hover && (app.tool === 'brush' || app.tool === 'eraser' || app.tool === 'ink') && (app.mode === 'fill' || app.mode === 'check')) {
       x.beginPath(); x.arc(this.hover[0], this.hover[1], app.brushSize / 2, 0, Math.PI * 2); x.strokeStyle = 'rgba(43,42,46,.6)'; x.lineWidth = lw; x.stroke();
@@ -385,7 +491,7 @@ export class Workspace {
   }
 
   private drawPixelFindings(ctx: CanvasRenderingContext2D): void {
-    const app = this.app, zoom = this.zoom;
+    const app = this.app, zoom = this.drawingZoom;
     ctx.save();
     for (const finding of app.pixelScan?.findings ?? []) {
       if (app.lightingDismissed(finding)) continue;
@@ -401,9 +507,9 @@ export class Workspace {
   }
 
   private drawHandle(x: CanvasRenderingContext2D, p: Point, color: string, radius = 4.5): void {
-    x.beginPath(); x.arc(...p, radius / this.zoom, 0, Math.PI * 2);
+    x.beginPath(); x.arc(...p, radius / this.drawingZoom, 0, Math.PI * 2);
     x.fillStyle = color; x.fill();
-    x.strokeStyle = '#27232a'; x.lineWidth = 1.5 / this.zoom; x.stroke();
+    x.strokeStyle = '#27232a'; x.lineWidth = 1.5 / this.drawingZoom; x.stroke();
   }
 
   private fadeGuide(shape: Shape, path: LightPath) {
@@ -412,10 +518,11 @@ export class Workspace {
     const angle = (edge?.angle ?? 0) * Math.PI / 180;
     const dx = Math.cos(angle) * (edge?.distance ?? 0), dy = Math.sin(angle) * (edge?.distance ?? 0);
     const extent = 2 * (edge?.softness ?? shape.soft);
-    const outer = fadeOutline(outline, extent, dx, dy);
+    const feather = !edge && shape.pointFeather ? pointFeatherOutline(shape, path) : undefined;
+    const outer = fadeOutline(feather?.points ?? outline, feather?.radii ?? extent, dx, dy);
     const east = outer.reduce((a, b) => b[0] > a[0] ? b : a);
-    const handle: Point = [east[0] + Math.max(0, 11 / this.zoom - extent), east[1]];
-    return { outer, handle, edge, visible: !!(extent || dx || dy) };
+    const handle: Point = [east[0] + Math.max(0, 11 / this.drawingZoom - extent), east[1]];
+    return { outer, handle, edge, visible: !!(extent || dx || dy || feather?.radii.some(Boolean)) };
   }
 
   private gradientGuide(shape: Shape, path: LightPath) {
@@ -435,17 +542,17 @@ export class Workspace {
     if (fade.visible) {
       traceLightPath(x, { points: fade.outer });
       x.lineCap = 'round';
-      x.setLineDash([0.1 / this.zoom, 5 / this.zoom]);
-      x.strokeStyle = '#252432'; x.lineWidth = 3.6 / this.zoom; x.stroke();
-      x.strokeStyle = '#b8ddff'; x.lineWidth = 1.8 / this.zoom; x.stroke();
+      x.setLineDash([0.1 / this.drawingZoom, 5 / this.drawingZoom]);
+      x.strokeStyle = '#252432'; x.lineWidth = 3.6 / this.drawingZoom; x.stroke();
+      x.strokeStyle = '#b8ddff'; x.lineWidth = 1.8 / this.drawingZoom; x.stroke();
       x.setLineDash([]);
       x.lineCap = 'butt';
     }
-    if (editing) this.drawHandle(x, fade.handle, '#b8ddff');
+    if (editing && !shape.softnessSource) this.drawHandle(x, fade.handle, '#b8ddff');
     if (editing && shape.gradient && !shape.remove) {
       const { start, end } = this.gradientGuide(shape, path);
       x.beginPath(); x.moveTo(...start); x.lineTo(...end);
-      x.lineWidth = 1 / this.zoom; x.strokeStyle = 'rgba(255,255,255,.8)'; x.stroke();
+      x.lineWidth = 1 / this.drawingZoom; x.strokeStyle = 'rgba(255,255,255,.8)'; x.stroke();
       this.drawHandle(x, start, this.app.light.color, 3.5);
       this.drawHandle(x, end, shape.gradient.color2, 4.5);
     }
@@ -461,15 +568,23 @@ export class Workspace {
     const index = this.selectedPoint?.shape === shape.id ? this.selectedPoint.index : -1;
     const pose = this.app.placeNow(shape), handle = pose.tangents?.[index];
     const smooth = !!(handle && (handle[0] || handle[1]));
+    const edge = resolvedLightShape(this.app.project!, shape);
+    const feather = h('input', { type: 'number', min: 0, max: 60, value: shape.pointFeather?.[index] ?? edge.soft, 'aria-label': 'Point feather' });
+    feather.onchange = () => {
+      if (feather.value !== '') this.app.setPointFeather(shape, index, Math.min(60, Math.max(0, Number(feather.value))));
+    };
     return h('section', { class: 'pnl-sec', 'aria-label': 'Shape points' },
       h('h3', {}, index < 0 ? 'Shape points' : `Point ${index + 1}`),
       index < 0 ? h('p', { class: 'muted small' }, 'Select an outline point to edit its curve.') :
         h('button', { type: 'button', class: 'btn', onclick: () => this.toggleTangent(shape, index) }, smooth ? 'Make sharp' : 'Make smooth'),
+      index >= 0 && !(supportsDirectionalEdge(shape) && shape.directionalEdge?.on) ? h('div', {},
+        h('label', { class: 'field' }, h('span', {}, 'Point feather (px)'), feather),
+        shape.pointFeather?.[index] !== undefined ? h('button', { type: 'button', class: 'btn', onclick: () => this.app.setPointFeather(shape, index) }, 'Use shape softness') : null) : null,
       h('p', { class: 'muted small' }, 'Drag amber handles to bend the edge. Drag the blue handle to adjust the dotted fade.'));
   }
 
   private toggleTangent(shape: Shape, index: number): void {
-    const pose = this.app.placeNow(shape), path = posedLightPath(shape, pose.at);
+    const pose = this.app.placeNow(shape), path = proposedLightPath(this.app.project!, shape, pose.at);
     if (this.tangentHandles(path, index)) {
       this.app.commitShapePose(shape, setTangent(shape, pose, index, 0, 0), 'Make point sharp');
       return;
@@ -481,7 +596,10 @@ export class Workspace {
 
   private toDrawing(e: PointerEvent | WheelEvent): [number, number] {
     const r = this.canvas.getBoundingClientRect();
-    return [(e.clientX - r.left - this.ox) / this.zoom, (e.clientY - r.top - this.oy) / this.zoom];
+    const x = (e.clientX - r.left - this.ox) / this.zoom, y = (e.clientY - r.top - this.oy) / this.zoom;
+    if (!this.drawingPlacement) return [x, y];
+    const local = this.drawingPlacement.inverse().transformPoint({ x, y });
+    return [local.x, local.y];
   }
 
   private bindCanvas(): void {
@@ -524,7 +642,7 @@ export class Workspace {
       this.canvas.style.cursor = 'grabbing';
       return;
     }
-    if (e.button !== 0) return;
+    if (e.button !== 0 || !Number.isFinite(x) || !Number.isFinite(y)) return;
     app.stop();
     const base = { pts: [[x, y]] as [number, number][], x0: x, y0: y, sx: e.clientX, sy: e.clientY };
     switch (app.tool) {
@@ -534,7 +652,7 @@ export class Workspace {
       case 'picker': { const s = app.swatchAt(x, y); if (s) { app.swatch = s; app.emit('panel'); toast(`Picked ${app.project.swatches.find((q) => q.id === s)?.name}`); } else toast('No colour there yet.'); break; }
       case 'edit': case 'corners': {
         const selected = app.tool === 'corners' && app.selected?.light === app.lightId ? app.selected : null;
-        const radius = (e.pointerType === 'touch' ? 20 : 12) / this.zoom;
+        const radius = (e.pointerType === 'touch' ? 20 : 12) / this.drawingZoom;
         let handle = selected && this.pickShapeHandle(selected, x, y, radius);
         const s = handle ? selected : app.shapeAt(x, y);
         if (!handle && s && app.tool === 'corners') handle = this.pickShapeHandle(s, x, y, radius);
@@ -551,11 +669,11 @@ export class Workspace {
       case 'pen': {
         if (app.light.covers) { toast(`${app.light.name} covers all colour. Choose Shadow or another light to draw shapes.`); break; }
         const first = this.pen[0];
-        if (first && this.pen.length > 2 && Math.hypot(first[0] - x, first[1] - y) * this.zoom < 10) this.finishPen();
+        if (first && this.pen.length > 2 && Math.hypot(first[0] - x, first[1] - y) * this.drawingZoom < 10) this.finishPen();
         else if (this.pen.length < Number(this.pointLimit.value)) {
           const point = this.snapPoint(x, y, e.altKey);
           const last = this.pen[this.pen.length - 1];
-          if (!last || Math.hypot(last[0] - point[0], last[1] - point[1]) * this.zoom >= 2) {
+          if (!last || Math.hypot(last[0] - point[0], last[1] - point[1]) * this.drawingZoom >= 2) {
             this.penLight = app.lightId;
             this.pen.push(point);
             this.penTangents.push([0, 0]);
@@ -574,12 +692,13 @@ export class Workspace {
 
   private move(e: PointerEvent): void {
     const [x, y] = this.toDrawing(e);
+    if ((!Number.isFinite(x) || !Number.isFinite(y)) && this.drag?.kind !== 'pan') return;
     this.hover = [x, y];
     if (this.penHandle?.pointer === e.pointerId) {
       const { index, start: [px, py] } = this.penHandle;
       const dx = x - px, dy = y - py;
       const length = Math.hypot(dx, dy);
-      const scale = length * this.zoom >= 3 ? Math.min(1, 2000 / length) : 0;
+      const scale = length * this.drawingZoom >= 3 ? Math.min(1, 2000 / length) : 0;
       this.penTangents[index] = [dx * scale, dy * scale];
       this.snapPreview = null;
       this.schedule();
@@ -612,7 +731,7 @@ export class Workspace {
     }
     if (d.kind === 'pan') { this.ox = d.x0 + e.clientX - d.sx; this.oy = d.y0 + e.clientY - d.sy; this.schedule(); return; }
     const last = d.pts[d.pts.length - 1]!;
-    if (Math.hypot(last[0] - x, last[1] - y) * this.zoom < 2) return;
+    if (Math.hypot(last[0] - x, last[1] - y) * this.drawingZoom < 2) return;
     d.pts.push([x, y]);
     if (d.kind === 'fill') this.app.fillAt(x, y, true);
     this.schedule();
@@ -623,7 +742,8 @@ export class Workspace {
     const shapeDrag = this.shapeDrag;
     if (shapeDrag) {
       if (shapeDrag.pointer !== e.pointerId) return;
-      const change = this.dragChange(shapeDrag, ...this.toDrawing(e), e.altKey);
+      const [x, y] = this.toDrawing(e);
+      const change = Number.isFinite(x) && Number.isFinite(y) ? this.dragChange(shapeDrag, x, y, e.altKey) : null;
       this.cancelShapeDrag();
       if (!change) return;
       if ('pose' in change) this.app.commitShapePose(shapeDrag.shape, change.pose, change.label);
@@ -637,23 +757,23 @@ export class Workspace {
     this.canvas.style.cursor = '';
     if (!d) return;
     const [x, y] = this.toDrawing(e);
-    if (d.kind === 'lasso' && d.pts.length > 2) app.lassoFill(d.pts, e.altKey);
+    if (d.kind === 'lasso' && d.pts.length > 2) app.lassoFill(d.pts, e.altKey || app.lassoErase, app.lassoErase && !e.altKey);
     if (d.kind === 'brush') app.brush(d.pts, app.tool === 'eraser' || (app.tool === 'ink' && e.altKey), app.tool === 'ink');
-    if (d.kind === 'circle') { const r = Math.hypot(x - d.x0, y - d.y0); if (r * this.zoom > 4) app.circleShape(d.x0, d.y0, r); }
-    if (d.kind === 'square' && Math.abs(x - d.x0) * this.zoom > 4 && Math.abs(y - d.y0) * this.zoom > 4) app.squareShape(d.x0, d.y0, x, y);
+    if (d.kind === 'circle') { const r = Math.hypot(x - d.x0, y - d.y0); if (r * this.drawingZoom > 4) app.circleShape(d.x0, d.y0, r); }
+    if (d.kind === 'square' && Math.abs(x - d.x0) * this.drawingZoom > 4 && Math.abs(y - d.y0) * this.drawingZoom > 4) app.squareShape(d.x0, d.y0, x, y);
     this.schedule();
   }
 
   private snapPoint(x: number, y: number, bypass: boolean): [number, number] {
     const line = this.app.project?.drawings[this.app.di]?.line;
     this.snapPreview = !bypass && this.host.prefs.snapToLine && line
-      ? nearestInk(line, x, y, Math.min(SNAP_IMAGE_RADIUS, SNAP_SCREEN_RADIUS / this.zoom))
+      ? nearestInk(line, x, y, Math.min(SNAP_IMAGE_RADIUS, SNAP_SCREEN_RADIUS / this.drawingZoom))
       : null;
     return this.snapPreview ?? [x, y];
   }
 
   private pickShapeHandle(shape: Shape, x: number, y: number, radius: number): ShapeHandle | null {
-    const path = posedLightPath(shape, this.app.ei);
+    const path = shiftDuringHold(proposedLightPath(this.app.project!, shape, this.app.ei), shape, this.app.ei, this.renderedProgress);
     if (!path.points.length) return null;
     const near = (p: Point) => Math.hypot(p[0] - x, p[1] - y);
     const index = this.selectedPoint?.shape === shape.id ? this.selectedPoint.index : -1;
@@ -666,18 +786,18 @@ export class Workspace {
     }
     const anchor = nearestCorner(path.points, x, y, radius);
     if (anchor !== null && near(path.points[anchor]!) <= radius * .55) return { kind: 'point', index: anchor, point: path.points[anchor]! };
-    const fade = this.fadeGuide(shape, path);
-    if (shape.gradient?.kind === 'linear' && !shape.remove) {
-      const guide = this.gradientGuide(shape, path);
+    const appearance = resolvedLightShape(this.app.project!, shape), fade = this.fadeGuide(appearance, path);
+    if (shape.gradient?.kind === 'linear' && !shape.remove && !(shape.angleSource && !fade.edge)) {
+      const guide = this.gradientGuide(appearance, path);
       if (near(guide.end) < Math.min(radius, near(fade.handle))) return { kind: 'gradient', center: guide.center };
     }
-    if (near(fade.handle) < radius) return { kind: 'fade', edge: fade.edge };
+    if (!shape.softnessSource && near(fade.handle) < radius) return { kind: 'fade', edge: fade.edge };
     return anchor === null ? null : { kind: 'point', index: anchor, point: path.points[anchor]! };
   }
 
   private dragChange(drag: ShapeDrag, x: number, y: number, bypassSnap: boolean): ShapeChange | null {
     const dx = x - drag.start[0], dy = y - drag.start[1];
-    if (Math.hypot(dx, dy) * this.zoom < 2) {
+    if (Math.hypot(dx, dy) * this.drawingZoom < 2) {
       this.snapPreview = null;
       return null;
     }

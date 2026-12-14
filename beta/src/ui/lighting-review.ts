@@ -1,7 +1,7 @@
 import { lightingKeySpot, lightingReviewShapes, lightingReviewWindow, unionSpots } from '../core/lighting-review';
 import type { PixelSpot } from '../core/pixel-check';
-import { exposureAt, swatchName } from '../core/project';
-import { lightingReviewFrames, makeCanvas } from '../render/render';
+import { exposureAt, exposureStarts, holdProgress, swatchName } from '../core/project';
+import { lightingReviewFrame, makeCanvas } from '../render/render';
 import type { App, LightingFinding, PixelFinding } from './app';
 import { ask } from './dialog';
 import { h } from './dom';
@@ -12,11 +12,14 @@ export async function reviewLighting(app: App, finding: LightingFinding, locate:
   const p = app.project!;
   app.stop();
   const { start, end, includeReturn } = lightingReviewWindow(p, finding);
-  const { exposure, frame, part } = finding;
+  const { frame, part } = finding, starts = exposureStarts(p);
   const region = unionSpots(finding.referenceSpot, finding.spot);
-  const images = lightingReviewFrames(p, includeReturn ? [exposure - 1, exposure, exposure + 1] : [exposure - 1, exposure],
-    finding.returnSpot && includeReturn ? unionSpots(region, finding.returnSpot) : region, part);
-  const beforeImage = images[0]!, flaggedImage = images[1]!;
+  const render = lightingReviewFrame(p, finding.returnSpot && includeReturn ? unionSpots(region, finding.returnSpot) : region, part);
+  const imageAt = (f: number) => {
+    const exposure = exposureAt(p, f);
+    return render(exposure, holdProgress(p, exposure, f, starts[exposure]));
+  };
+  const beforeImage = imageAt(frame - 1), flaggedImage = imageAt(frame);
   const preview = () => makeCanvas(flaggedImage.art.width, flaggedImage.art.height);
   const before = preview(), flagged = preview(), player = preview();
   const outline = h('input', { type: 'checkbox', checked: true });
@@ -39,7 +42,7 @@ export async function reviewLighting(app: App, finding: LightingFinding, locate:
   };
   const tick = (now: number) => {
     const f = start + Math.floor(Math.max(0, now - started) * p.fps / 1000) % (end - start + 1);
-    const image = images[exposureAt(p, f) - exposure + 1]!;
+    const image = imageAt(f);
     if (image !== current) { current = image; paint(player, image); }
     player.dataset.frame = String(f);
     playing = requestAnimationFrame(tick);

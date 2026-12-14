@@ -2,9 +2,9 @@
  * Reading one drawings layer from a 2Dope project (.2dope, a ZIP with project.json and assets).
  */
 import type { FileEntry } from '@zip.js/zip.js';
-import { newProject, nextSwatchId, ORIGINAL_PAINT, type Drawing, type Project } from '../core/project';
-import { pixelRgb } from '../core/paint';
+import { newProject, type Drawing, type Project } from '../core/project';
 import { decodePlane } from './images';
+import { mapSourcePaint } from './source-paint';
 import { compFrames, layerTiming, type LayerTiming } from './twodope-timing';
 import { entryBlob, entryBytes, shownName } from './zipread';
 
@@ -25,6 +25,13 @@ export interface LayerFile extends LayerTiming {
   caption?: object;
   title?: object;
   tweenVectors?: boolean;
+}
+
+export function twoDopeReturnIssue(layer: LayerFile): string | undefined {
+  if (layer.clip) return 'This layer clips to another drawing. Choose its base layer to send a 2Dope copy, or export PNG layers.';
+  if (layer.adjust || layer.video || layer.caption || layer.title || layer.parts?.fill) {
+    return 'This layer uses source settings that need a plain drawings layer for 2Dope return. Export PNG layers or prepare a plain copy in 2Dope.';
+  }
 }
 interface CompFile {
   name: string; width: number; height: number; fps: number; layers: LayerFile[];
@@ -89,18 +96,34 @@ export async function layerToProject(src: TwoDopeFile, layerId: string, fileName
   if (!frames) throw new Error('That layer has no drawings inside the shot range.');
   const w = file.canvas.width, h = file.canvas.height;
   const p = newProject(file.name || fileName, w, h, main.fps || file.fps || 24);
+  // An untouched round trip should keep the original artwork. Lit side is opt-in on 2Dope imports.
+  p.lights.find((light) => light.id === 'lit')!.on = false;
   p.swatches = [];
-  p.source = { kind: '2dope', name: fileName, twoDope: { layerId, firstFrame, archiveKey: src.archiveKey } };
+  p.source = { kind: '2dope', name: fileName, twoDope: { layerId, layerName: layer.name, firstFrame, archiveKey: src.archiveKey } };
+  if (main.background && /^#[\da-f]{6}$/i.test(main.background)) p.scene = { color: main.background };
   const order = [...new Set(holds.map((e) => e.drawing))];
   const colors = new Map<number, number>();
-  let vectors = 0;
+  let vectors = 0, unreadableVectors = 0;
   for (let i = 0; i < order.length; i++) {
     onProgress?.(i, order.length);
     const df = file.drawings[order[i]!];
-    if (df?.vectors?.length) vectors++;
     const lineEntry = df?.line ? entries.get(df.line) : undefined;
-    const line = lineEntry ? await decodePlane(await entryBlob(lineEntry), w, h) : new ImageData(w, h);
-    const paint = new Uint8Array(w * h);
+    let line = lineEntry ? await decodePlane(await entryBlob(lineEntry), w, h) : new ImageData(w, h);
+    let rasterLine: ImageData | undefined;
+    if (df?.vectors?.length) {
+      try {
+        const { paintTwoDopeVectors } = await import('../vendor/2dope-ink.js');
+        const canvas = document.createElement('canvas');
+        canvas.width = w; canvas.height = h;
+        const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
+        ctx.putImageData(line, 0, 0);
+        paintTwoDopeVectors(ctx, df.vectors);
+        rasterLine = line;
+        line = ctx.getImageData(0, 0, w, h);
+        vectors++;
+      } catch { unreadableVectors++; }
+    }
+    let paint = new Uint8Array(w * h);
     let sourceFill: Drawing['sourceFill'];
     if (df?.fill) {
       const entry = entries.get(df.fill);
@@ -108,21 +131,9 @@ export async function layerToProject(src: TwoDopeFile, layerId: string, fileName
       const png = await entryBlob(entry);
       const image = await decodePlane(png, w, h);
       sourceFill = { image, png };
-      const data = image.data;
-      for (let j = 0; j < paint.length; j++) {
-        const offset = j * 4, alpha = data[offset + 3]!;
-        if (!alpha) continue;
-        const rgb = pixelRgb(data, offset);
-        let id = colors.get(rgb);
-        if (id === undefined && alpha >= 128 && colors.size < 24) {
-          id = nextSwatchId(p);
-          p.swatches.push({ id, name: `Color ${id}`, color: `#${rgb.toString(16).padStart(6, '0')}`, grad: null, sourceRgb: rgb });
-          colors.set(rgb, id);
-        }
-        paint[j] = id ?? ORIGINAL_PAINT;
-      }
+      paint = mapSourcePaint(p, image, colors);
     }
-    const d: Drawing = { id: order[i]!, line, paint, sourceFill, rev: 0 };
+    const d: Drawing = { id: order[i]!, line, rasterLine, paint, sourceFill, rev: 0 };
     p.drawings.push(d);
   }
   const drawingIndices = new Map(order.map((id, i) => [id, i]));
@@ -130,7 +141,10 @@ export async function layerToProject(src: TwoDopeFile, layerId: string, fileName
   p.range = [1, frames];
   if (!p.swatches.length) p.swatches = newProject('', 1, 1).swatches;
   const notes: string[] = [];
-  if (vectors) notes.push(`${vectors} drawing${vectors > 1 ? 's have' : ' has'} vector lines, which this beta does not show yet`);
-  if (notes.length) p.source.note = notes.join('; ') + '.';
+  const issue = twoDopeReturnIssue(layer);
+  if (issue) notes.push(issue);
+  if (vectors && layer.tweenVectors) notes.push('TieDown shows the vector poses on their drawings. The original vector tween plays in 2Dope.');
+  if (unreadableVectors) notes.push(`Vector ink could not be read on ${unreadableVectors} drawing${unreadableVectors === 1 ? '' : 's'}. Rasterize those strokes in a 2Dope copy to bring them into TieDown.`);
+  if (notes.length) p.source.note = notes.join(' ');
   return p;
 }

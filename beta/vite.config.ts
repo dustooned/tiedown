@@ -1,7 +1,9 @@
 import { defineConfig } from 'vite';
+import { offlinePlugin } from './offline-plugin.mjs';
 
 export default defineConfig({
   base: './',
+  plugins: [offlinePlugin()],
   server: { port: 5190 },
   build: {
     rollupOptions: {

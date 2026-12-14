@@ -148,6 +148,7 @@ kbd { font: 600 11px/1 ui-monospace, Consolas, monospace; border: 1px solid var(
 .workbench { display: grid; grid-template-columns: minmax(0, 1fr); position: relative; min-width: 0; min-height: 0; }
 .stage { position: relative; background: var(--workspace); overflow: hidden; min-width: 0; min-height: 0; }
 .stage-canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: crosshair; }
+.scene-status { position: absolute; top: 12px; left: 12px; padding: 6px 10px; border-radius: var(--radius-xs); background: var(--panel); color: var(--text); pointer-events: none; font-size: 12px; }
 [data-mode="open"] .stage-canvas, [data-mode="send"] .stage-canvas { cursor: grab; }
 
 .reference-panel {
@@ -280,6 +281,7 @@ select.wide, .field select, .sw-grad select { width: 100%; padding: 5px 8px; bor
 
 /* screen styles */
 [data-style="minimal"] .tool-l, [data-style="studio"] .tool-l { display: none; }
+.hide-tool-labels .tool-l { display: none; }
 [data-style="minimal"] .tool, [data-style="studio"] .tool { width: 40px; }
 [data-style="minimal"] .mode-l { display: none; }
 [data-style="minimal"] .mode { padding: 8px 8px 6px; }
@@ -289,6 +291,11 @@ select.wide, .field select, .sw-grad select { width: 100%; padding: 5px 8px; bor
 [data-style="minimal"] .tl-cell { height: 20px; }
 [data-style="classic"] .ws-main { grid-template-columns: auto 1fr 330px; }
 [data-style="classic"] .tl-cell { height: 38px; }
+@media (pointer: coarse) {
+  .timeline .tl-controls .icon-btn { min-width: 44px; min-height: 44px; }
+  .timeline .tl-row .tl-cell { min-height: 36px; }
+  .timeline .tl-slot { height: 28px; }
+}
 [data-style="classic"] .hint-card { display: none; }
 
 /* dialogs */
@@ -308,6 +315,7 @@ select.wide, .field select, .sw-grad select { width: 100%; padding: 5px 8px; bor
 .dialog h2 { font-size: 16px; }
 .dialog-body { padding: 4px 14px 8px; }
 .dialog-body progress { width: 100%; accent-color: var(--accent); }
+.video-import-preview canvas { display: block; max-width: 100%; height: auto; margin: 8px auto; background: #f4f2ee; }
 .dialog > footer { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; padding: 10px 14px 14px; }
 .tour { width: min(540px, 100%); overflow: hidden; }
 .tour-art { display: block; aspect-ratio: 240 / 130; line-height: 0; border-bottom: 1px solid var(--line); }

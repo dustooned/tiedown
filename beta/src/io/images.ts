@@ -2,6 +2,13 @@
 
 export const PICTURE = /\.(png|jpe?g|webp)$/i;
 
+export function imagePng(img: ImageData): Promise<Blob> {
+  const canvas = document.createElement('canvas');
+  canvas.width = img.width; canvas.height = img.height;
+  canvas.getContext('2d')!.putImageData(img, 0, 0);
+  return new Promise((resolve, reject) => canvas.toBlob((blob) => blob ? resolve(blob) : reject(new Error('Could not make a PNG.'))));
+}
+
 export async function decode(blob: Blob): Promise<ImageData> {
   const bmp = await createImageBitmap(blob);
   const c = document.createElement('canvas');
