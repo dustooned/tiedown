@@ -12,6 +12,7 @@ import { composeFrame, inkLayer, lineOf, litInkLayer, makeCanvas, partView } fro
 import { previewTwoDope } from '../render/twodope-preview';
 import type { SceneContext } from '../vendor/2dope-scene.js';
 import { MODE_TOOLS, type App, type Mode, type PixelFinding, type Tool } from './app';
+import { ask } from './dialog';
 import { h, toast } from './dom';
 import { icon, type IconName } from './icons';
 import { renderPanel, type PanelHost } from './panels';
@@ -67,7 +68,19 @@ export class Workspace {
   private readonly sceneStatus = h('div', { class: 'scene-status', role: 'status', hidden: true });
   private readonly workbench = h('div', { class: 'workbench' });
   private readonly rail = h('nav', { class: 'rail', 'aria-label': 'Tools' });
-  private readonly panel = h('aside', { class: 'panel', 'aria-label': 'Settings' });
+  private readonly compactLayout = window.matchMedia('(max-width: 900px)');
+  private readonly settingsToggle = h('button', { type: 'button', class: 'btn settings-toggle',
+    'aria-expanded': 'false', 'aria-controls': 'workspace-settings', onclick: () => this.setMobileSettings(!this.mobileSettingsOpen) },
+    icon('customize'), 'Settings');
+  private readonly moreButton = h('button', { type: 'button', class: 'btn workspace-more', 'aria-haspopup': 'dialog',
+    onclick: () => void this.mobileActions() }, icon('more'), 'More');
+  private readonly settingsClose = h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Close settings',
+    onclick: () => this.setMobileSettings(false) }, icon('close'));
+  private readonly settingsScrim = h('div', { class: 'settings-scrim', hidden: true, 'aria-hidden': 'true',
+    onclick: () => this.setMobileSettings(false) });
+  private readonly panelContent = h('div', { class: 'panel-content' });
+  private readonly panel = h('aside', { id: 'workspace-settings', class: 'panel', 'aria-label': 'Settings' },
+    h('div', { class: 'settings-heading' }, h('h2', {}, 'Settings'), this.settingsClose), this.panelContent);
   private readonly top = h('header', { class: 'topbar' });
   private readonly timeline: Timeline;
   private readonly reference: ReferencePanel;
@@ -83,6 +96,7 @@ export class Workspace {
   private ox = 0;
   private oy = 0;
   private fitted = false;
+  private stageSize?: { width: number; height: number };
   private drag: { kind: string; pts: [number, number][]; x0: number; y0: number; sx: number; sy: number } | null = null;
   private shapeDrag: ShapeDrag | null = null;
   private selectedPoint: { shape: number; index: number } | null = null;
@@ -103,6 +117,9 @@ export class Workspace {
   private snapPreview: [number, number] | null = null;
   private space = false;
   private panelOpen = true;
+  private mobileSettingsOpen = false;
+  private panelNeedsPausedFrame = false;
+  private panelMode?: Mode;
   private raf = 0;
   private needFrame = true;
   private renderedExposure = -1;
@@ -115,7 +132,12 @@ export class Workspace {
     this.reference = new ReferencePanel(app, () => this.setReferenceVisible(false, true));
     this.stage.append(this.canvas, this.sceneStatus);
     this.workbench.append(this.stage, this.reference.el);
-    this.el = h('div', { class: 'ws' }, this.top, h('div', { class: 'ws-main' }, this.rail, this.workbench, this.panel), this.timeline.el);
+    this.el = h('div', { class: 'ws' }, this.top, h('div', { class: 'ws-main' }, this.rail, this.workbench, this.settingsScrim, this.panel), this.timeline.el);
+    this.compactLayout.addEventListener('change', () => {
+      this.mobileSettingsOpen = false;
+      this.syncSettings();
+      if (this.el.isConnected) this.fit();
+    });
     app.on((what) => {
       if (what === 'all' || what === 'frame' || what === 'panel' || app.mode !== 'light') {
         this.snapPreview = null;
@@ -127,19 +149,34 @@ export class Workspace {
         this.clearPoints();
       }
       if (what === 'all') { this.needFrame = true; this.renderAll(); }
-      else if (what === 'frame') { this.timeline.render(); this.panelRender(); }
+      else if (what === 'frame') {
+        this.timeline.render();
+        // Keep touch controls mounted throughout playback, even when the drawing changes.
+        if (app.playing) this.panelNeedsPausedFrame = true;
+        else this.panelRender();
+      }
       else if (what === 'canvas') this.needFrame = true;
       else if (what === 'panel') { this.panelRender(); this.railRender(); }
-      else if (what === 'timeline') this.timeline.render();
+      else if (what === 'timeline') {
+        this.timeline.render();
+        if (!app.playing && this.panelNeedsPausedFrame) this.panelRender();
+      }
       this.schedule();
     });
     this.bindCanvas();
     this.updatePoints();
-    new ResizeObserver(() => { if (!this.fitted) this.fit(); this.schedule(); }).observe(this.stage);
+    new ResizeObserver(([entry]) => {
+      const previous = this.stageSize;
+      this.stageSize = entry?.contentRect;
+      if (!this.fitted || (this.compactLayout.matches && previous && this.isFit(previous))) this.fit();
+      this.schedule();
+    }).observe(this.stage);
   }
 
   /** Called when a new shot is loaded. */
   reset(): void {
+    this.mobileSettingsOpen = false;
+    this.panelMode = undefined;
     this.setSceneContext();
     this.setReferenceVisible(false);
     this.fitted = false;
@@ -159,12 +196,54 @@ export class Workspace {
     this.el.dataset.mode = this.app.mode;
     this.el.classList.toggle('panel-left', this.host.prefs.panelLeft);
     this.el.classList.toggle('hide-tool-labels', !this.host.prefs.labels);
-    this.el.classList.toggle('panel-closed', !this.panelOpen);
+    this.syncSettings();
     this.topRender(); this.railRender(); this.panelRender(); this.timeline.render();
     this.schedule();
   }
 
   // ---- top bar
+
+  private syncSettings(): void {
+    const compact = this.compactLayout.matches, open = compact ? this.mobileSettingsOpen : this.panelOpen;
+    this.el.classList.toggle('panel-closed', !open);
+    this.settingsToggle.setAttribute('aria-expanded', String(compact && open));
+    this.settingsScrim.hidden = !compact || !open;
+  }
+
+  private setMobileSettings(open: boolean): void {
+    if (!this.compactLayout.matches || this.mobileSettingsOpen === open) return;
+    if (open) this.app.stop();
+    this.mobileSettingsOpen = open;
+    this.syncSettings();
+    (open ? this.settingsClose : this.settingsToggle).focus({ preventScroll: true });
+  }
+
+  private changeHistory(redo = false): void {
+    const label = redo ? this.app.redo() : this.app.undo();
+    if (label) toast(redo ? 'Redid ' + label : 'Undid ' + label);
+  }
+
+  private stylePicker(): HTMLSelectElement {
+    const style = this.host.prefs.style;
+    return h('select', { class: 'style-sel', 'aria-label': 'Screen style', title: STYLE_INFO[style].help,
+      onchange: (e: Event) => { this.host.setPrefs({ style: (e.target as HTMLSelectElement).value as ScreenStyle }); } },
+    ...(Object.keys(STYLE_INFO) as ScreenStyle[]).map((s) => h('option', { value: s, selected: s === style }, STYLE_INFO[s].label)));
+  }
+
+  private async mobileActions(): Promise<void> {
+    const switchLayer = this.app.project?.source.twoDope?.archiveKey ? this.host.switchLayer : undefined;
+    const actions = [
+      { label: 'Save project', value: this.host.save, primary: true },
+      { label: 'Undo', value: () => this.changeHistory() },
+      { label: 'Redo', value: () => this.changeHistory(true) },
+      ...(switchLayer ? [{ label: 'Switch 2Dope layer', value: switchLayer }] : []),
+      { label: 'Take the tour', value: this.host.tour },
+      { label: 'Manual', value: this.host.manual },
+    ];
+    const action = await ask<(() => void) | null>('More', h('label', { class: 'field' }, 'Screen style', this.stylePicker()),
+      actions, null, 'mobile-actions');
+    action?.();
+  }
 
   private topRender(): void {
     const app = this.app, p = app.project!;
@@ -176,24 +255,23 @@ export class Workspace {
         type: 'button', class: `mode${app.mode === m.id ? ' on' : ''}`, 'aria-current': app.mode === m.id ? 'step' : null,
         title: `${m.label}: ${m.help}`, onclick: () => app.setMode(m.id),
       }, h('span', { class: 'mode-n' }, String(i + 1)), icon(m.icon), h('span', { class: 'mode-l' }, m.label))));
-    const styleSel = h('select', { class: 'style-sel', 'aria-label': 'Screen style', title: STYLE_INFO[style].help,
-      onchange: (e: Event) => { this.host.setPrefs({ style: (e.target as HTMLSelectElement).value as ScreenStyle }); } },
-      ...(Object.keys(STYLE_INFO) as ScreenStyle[]).map((s) => h('option', { value: s, selected: s === style }, STYLE_INFO[s].label)));
     const strip = style === 'studio' && (app.mode === 'fill' || app.mode === 'check')
       ? h('div', { class: 'swatch-strip', role: 'radiogroup', 'aria-label': 'Swatches' }, ...p.swatches.map((s, i) =>
         h('button', { type: 'button', role: 'radio', 'aria-checked': String(app.swatch === s.id), class: `strip-sw${app.swatch === s.id ? ' on' : ''}`, style: `background:${s.color}`, title: `${i + 1} ${s.name}`, onclick: () => { app.swatch = s.id; app.emit('panel'); this.topRender(); } })))
       : null;
     this.top.replaceChildren(...[
-      ib('home', 'Home', () => { this.setReferenceVisible(false); this.host.home(); }),
+      ib('home', 'Home', () => { this.setReferenceVisible(false); this.host.home(); }, { class: 'icon-btn workspace-home' }),
       h('div', { class: 'brand-sm' }, h('b', {}, 'TieDown'), h('span', { class: 'shot-name', title: p.name }, p.name), app.dirty ? h('span', { class: 'dirty', title: 'Not saved yet' }, '•') : null),
+      this.settingsToggle,
+      this.moreButton,
       tabs,
       strip,
       h('div', { class: 'top-right' },
-        ib('undo', 'Undo (Ctrl+Z)', () => { const l = app.undo(); if (l) toast(`Undid ${l}`); }),
-        ib('redo', 'Redo (Ctrl+Shift+Z)', () => { const l = app.redo(); if (l) toast(`Redid ${l}`); }),
+        ib('undo', 'Undo (Ctrl+Z)', () => this.changeHistory()),
+        ib('redo', 'Redo (Ctrl+Shift+Z)', () => this.changeHistory(true)),
         ib('save', 'Save project (Ctrl+S)', this.host.save),
         p.source.twoDope?.archiveKey && this.host.switchLayer ? ib('compare', 'Switch 2Dope layer', this.host.switchLayer) : null,
-        styleSel,
+        this.stylePicker(),
         ib('tour', 'Take the tour', this.host.tour),
         ib('book', 'Manual', this.host.manual),
         style === 'minimal' ? ib('customize', this.panelOpen ? 'Hide panel' : 'Show panel', () => { this.panelOpen = !this.panelOpen; this.renderAll(); }) : null)].filter((n): n is HTMLElement => !!n));
@@ -253,11 +331,7 @@ export class Workspace {
   private setReferenceVisible(visible: boolean, refocus = false): void {
     if (this.reference.visible === visible) return;
     const previous = this.stage.getBoundingClientRect();
-    const p = this.visibleScene() ?? this.app.project;
-    const fit = p && Math.min((previous.width - 48) / p.width, (previous.height - 48) / p.height);
-    const centered = !!p && fit !== null && Math.abs(this.zoom - fit) < 0.001 &&
-      Math.abs(this.ox - (previous.width - p.width * this.zoom) / 2) < 1 &&
-      Math.abs(this.oy - (previous.height - p.height * this.zoom) / 2) < 1;
+    const centered = this.isFit(previous);
     this.workbench.classList.toggle('reference-open', visible);
     this.reference.setVisible(visible);
     const next = this.stage.getBoundingClientRect();
@@ -274,17 +348,32 @@ export class Workspace {
   }
 
   private panelRender(): void {
-    const scroll = this.panel.scrollTop;
-    const open = new Set([...this.panel.querySelectorAll('details[open] > summary')].map((d) => d.textContent));
+    this.panelNeedsPausedFrame = false;
     const app = this.app;
+    const compact = this.compactLayout.matches, samePanel = !compact || this.panelMode === app.mode;
+    const scrollbox = compact ? this.panelContent : this.panel;
+    const scroll = samePanel ? scrollbox.scrollTop : 0;
+    const open = new Set(samePanel ? [...this.panelContent.querySelectorAll('details[open] > summary')].map((d) => d.textContent) : []);
+    this.panelMode = app.mode;
     const controls = app.mode !== 'light' || app.light.covers ? null : app.tool === 'pen' ? this.pointControls :
       app.tool === 'corners' && app.selected ? this.curveControls(app.selected) : null;
-    this.panel.replaceChildren(renderPanel(app, this.host, controls, (finding, spot) => this.locatePixel(finding, spot)));
-    this.panel.querySelectorAll('details').forEach((d) => { if (open.has(d.querySelector('summary')?.textContent ?? '')) d.open = true; });
-    this.panel.scrollTop = scroll;
+    this.panelContent.replaceChildren(renderPanel(app, this.host, controls, (finding, spot) => this.locatePixel(finding, spot)));
+    this.panelContent.querySelectorAll('details').forEach((d) => { if (open.has(d.querySelector('summary')?.textContent ?? '')) d.open = true; });
+    scrollbox.scrollTop = scroll;
   }
 
   // ---- canvas
+
+  private fitZoom(view: { width: number; height: number }, page: { width: number; height: number }): number {
+    return Math.min(Math.max(1, view.width - 48) / page.width, Math.max(1, view.height - 48) / page.height);
+  }
+
+  private isFit(view: { width: number; height: number }): boolean {
+    const p = this.visibleScene() ?? this.app.project;
+    return !!p && Math.abs(this.zoom - this.fitZoom(view, p)) < .001 &&
+      Math.abs(this.ox - (view.width - p.width * this.zoom) / 2) < 1 &&
+      Math.abs(this.oy - (view.height - p.height * this.zoom) / 2) < 1;
+  }
 
   private locatePixel(finding: PixelFinding, region?: PixelSpot): void {
     const spot = region ?? finding.spots[0];
@@ -306,7 +395,7 @@ export class Workspace {
     if (!p) return;
     const r = this.stage.getBoundingClientRect();
     if (r.width < 10 || r.height < 10) return;
-    this.zoom = Math.min((r.width - 48) / p.width, (r.height - 48) / p.height);
+    this.zoom = this.fitZoom(r, p);
     this.ox = (r.width - p.width * this.zoom) / 2;
     this.oy = (r.height - p.height * this.zoom) / 2;
     this.fitted = true;
@@ -873,6 +962,8 @@ export class Workspace {
   key(e: KeyboardEvent): boolean {
     const app = this.app;
     const t = e.target as HTMLElement;
+    if (e.key === 'Escape' && this.mobileSettingsOpen) { this.setMobileSettings(false); return true; }
+    if ((e.key === ' ' || e.key === 'Enter') && t?.closest?.('button, summary, input, select, textarea, a[href]')) return false;
     if (t && (t.tagName === 'INPUT' && !['checkbox', 'range', 'radio'].includes((t as HTMLInputElement).type) || t.tagName === 'SELECT' || t.tagName === 'TEXTAREA')) return false;
     const k = e.key.toLowerCase(), mod = e.ctrlKey || e.metaKey;
     if (mod && k === 'z') { const l = e.shiftKey ? app.redo() : app.undo(); if (l) toast(`${e.shiftKey ? 'Redid' : 'Undid'} ${l}`); return true; }
