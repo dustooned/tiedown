@@ -644,16 +644,67 @@ export class App {
 
   // ---- swatches
 
+  selectSwatch(id: number): void {
+    if (id === this.swatch || !this.project?.swatches.some((s) => s.id === id)) return;
+    this.swatch = id;
+    this.emit('panel');
+  }
+
   addSwatch(color: string, name?: string): number {
     return this.appendSwatches([{ color, name }], 'Add swatch')[0]?.id ?? 0;
+  }
+
+  duplicateSwatch(id: number): number {
+    const source = this.project?.swatches.find((s) => s.id === id);
+    if (!source) return 0;
+    const { name, color, grad, shadowColor } = source;
+    return this.appendSwatches([{ name: `${name} copy`, color, grad: grad && { ...grad }, shadowColor }], 'Duplicate swatch')[0]?.id ?? 0;
+  }
+
+  removeSwatch(id: number): string | null {
+    const p = this.project!;
+    const index = p.swatches.findIndex((s) => s.id === id);
+    if (index < 0) return 'Swatch already removed.';
+    if (p.swatches.length === 1) return 'Keep one swatch to paint with. You can change its colour or name.';
+    if (p.shapes.some((shape) => shape.part === id) || p.shadowSuggestions?.some((s) => s.part === id)) {
+      return 'A light uses this swatch as a mask. Change the light’s clipping part before removing it.';
+    }
+    if (p.inkColors?.[id] !== undefined || p.drawings.some((d) => d.ink?.includes(id))) {
+      return 'This swatch is linked to line colour. Clear the line colour before removing it.';
+    }
+    if (p.drawings.some((d) => d.paint.includes(id) || d.paintLooks?.[id] || d.matteFeather?.[id])) {
+      return 'This swatch is used by paint or a matte. Clear those edits before removing it.';
+    }
+    // Erased fills can leave inactive seeds and old Check comparisons behind. Drop those links
+    // before this ID can be issued again, and restore them if the removal is undone.
+    const before = p.swatches, selection = this.swatch, seeds = p.seeds, flags = p.flags, review = p.fillReview;
+    const remaining = before.filter((s) => s.id !== id);
+    const nextSeeds = { ...seeds }, nextFlags = { ...flags }, nextReview = review && { ...review };
+    for (const [di, entries] of Object.entries(seeds)) {
+      const kept = entries.filter((s) => s.swatch !== id);
+      if (kept.length !== entries.length) replaceEntry(nextSeeds, Number(di), kept.length ? kept : undefined);
+    }
+    if (nextReview) for (const [di, entry] of Object.entries(nextReview)) {
+      if (entry.swatch === id) { delete nextReview[Number(di)]; delete nextFlags[Number(di)]; }
+    }
+    const nextSelection = selection === id ? remaining[Math.min(index, remaining.length - 1)]!.id : selection;
+    const redo = () => {
+      p.seeds = nextSeeds; p.flags = nextFlags; p.fillReview = nextReview;
+      this.applyPalette(remaining, nextSelection);
+    };
+    redo();
+    this.history.push({ label: 'Remove swatch', undo: () => {
+      p.seeds = seeds; p.flags = flags; p.fillReview = review;
+      this.applyPalette(before, selection);
+    }, redo });
+    return null;
   }
 
   pickReferenceColor(color: string): number {
     const value = hexRgb(color);
     const id = this.project!.swatches.find((s) => hexRgb(s.color) === value)?.id;
     if (id === undefined) return this.addSwatch(color);
-    this.swatch = id;
-    this.emit('panel');
+    this.selectSwatch(id);
     return id;
   }
 
@@ -668,31 +719,34 @@ export class App {
     return this.appendSwatches(picks.map((color) => ({ color })), 'Add reference swatches').length;
   }
 
-  private appendSwatches(colors: { color: string; name?: string }[], historyLabel: string): Swatch[] {
+  private appendSwatches(colors: { color: string; name?: string; grad?: Gradient | null; shadowColor?: string }[], historyLabel: string): Swatch[] {
     const p = this.project!;
     const before = p.swatches, selection = this.swatch;
     const next = { ...p, swatches: [...before] };
     const added: Swatch[] = [];
-    for (const { color, name } of colors) {
+    for (const { color, name, grad = null, shadowColor } of colors) {
       const id = nextSwatchId(next);
       if (!id) break;
-      const s = { id, name: name ?? `Swatch ${next.swatches.length + 1}`, color, grad: null };
+      const s = { id, name: name ?? `Swatch ${id}`, color, grad, shadowColor };
       added.push(s);
       next.swatches.push(s);
     }
     if (added.length) {
-      const apply = (swatches: Swatch[], swatch: number) => {
-        p.swatches = swatches;
-        this.swatch = swatch;
-        clearCache();
-        this.touch();
-        this.emit('panel');
-      };
-      const redo = () => apply(next.swatches, added[added.length - 1]!.id);
+      const redo = () => this.applyPalette(next.swatches, added[added.length - 1]!.id);
       redo();
-      this.history.push({ label: historyLabel, undo: () => apply(before, selection), redo });
+      this.history.push({ label: historyLabel, undo: () => this.applyPalette(before, selection), redo });
     }
     return added;
+  }
+
+  private applyPalette(swatches: Swatch[], selection: number): void {
+    this.project!.swatches = swatches;
+    this.swatch = selection;
+    if (this.inkPart && !swatches.some((s) => s.id === this.inkPart)) this.inkPart = 0;
+    if (this.part && !swatches.some((s) => s.id === this.part)) this.part = 0;
+    clearCache();
+    this.touch();
+    this.emit('panel');
   }
 
   setReference(reference?: ReferenceImage): void {
@@ -765,7 +819,9 @@ export class App {
     Object.assign(s, change);
     const after = { name: s.name, color: s.color, grad: s.grad };
     clearCache(); this.touch();
-    if (record) this.history.push({ label: 'Change swatch', undo: () => { Object.assign(s, before); clearCache(); this.touch(); this.emit('panel'); }, redo: () => { Object.assign(s, after); clearCache(); this.touch(); this.emit('panel'); } });
+    if (!record) return;
+    this.history.push({ label: 'Change swatch', undo: () => { Object.assign(s, before); clearCache(); this.touch(); this.emit('panel'); }, redo: () => { Object.assign(s, after); clearCache(); this.touch(); this.emit('panel'); } });
+    this.emit('panel');
   }
 
   // ---- light

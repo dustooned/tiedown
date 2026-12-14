@@ -2,7 +2,7 @@
  * The side panel: what you can set in the current mode, in plain words, with a short "how" card
  * at the bottom that teaches the step. Everything advanced sits under a "More" fold.
  */
-import { hasShapeAngle, holdsLocked, lineStyleOf, resolvedLightShape, supportsDirectionalEdge, swatchName, type DirectionalEdge, type Gradient, type LightId, type ShadowSuggestion, type Shape } from '../core/project';
+import { gradientAngle, hasShapeAngle, holdsLocked, lineStyleOf, resolvedLightShape, supportsDirectionalEdge, swatchName, type DirectionalEdge, type Gradient, type LightId, type ShadowSuggestion, type Shape, type Swatch } from '../core/project';
 import { canCarryShadow, shadowSuggestionApplies } from '../core/shadow-transfer';
 import { naturalCompare } from '../core/sequence';
 import { exportPngLayers, exportPngSequence, download } from '../io/exportpng';
@@ -170,37 +170,103 @@ function openPanel(app: App, host: PanelHost): Node[] {
 
 // ---- Fill
 
-function fillPanel(app: App, host: PanelHost): Node[] {
+const NEW_SWATCH_COLOURS = ['#9fd4c9', '#efad83', '#9cb8ee', '#e9cc7d', '#c7a6df', '#ec9ba6'];
+
+export function swatchChipFill({ color, grad }: Pick<Swatch, 'color' | 'grad'>): string {
+  if (!grad) return color;
+  return grad.kind === 'radial' ? `radial-gradient(circle at 50% 35%, ${color}, ${grad.color2})`
+    : `linear-gradient(${gradientAngle(grad) + 90}deg, ${color}, ${grad.color2})`;
+}
+
+function swatchPanel(app: App): HTMLElement {
   const p = app.project!;
-  const list = h('div', { class: 'swatches', role: 'radiogroup', 'aria-label': 'Swatches' });
-  p.swatches.forEach((s, i) => {
-    const color = h('input', { type: 'color', value: s.color, 'aria-label': `${s.name} colour` }) as HTMLInputElement;
-    const original = s.color;
-    color.addEventListener('input', () => app.editSwatch(s.id, { color: color.value }, false));
-    color.addEventListener('change', () => { const v = color.value; app.editSwatch(s.id, { color: original }, false); app.editSwatch(s.id, { color: v }); });
-    const name = h('input', { type: 'text', value: s.name, class: 'sw-name', 'aria-label': 'Swatch name' }) as HTMLInputElement;
-    name.addEventListener('change', () => app.editSwatch(s.id, { name: name.value.trim() || s.name }));
-    const row = h('div', {
-      class: `sw${app.swatch === s.id ? ' on' : ''}`, role: 'radio', 'aria-checked': String(app.swatch === s.id), tabindex: 0,
-      onclick: (e: Event) => { if (e.target === row || (e.target as HTMLElement).classList.contains('sw-key')) { app.swatch = s.id; app.emit('panel'); } },
-      onkeydown: (e: Event) => { if ((e as KeyboardEvent).key === 'Enter' && e.target === row) { app.swatch = s.id; app.emit('panel'); } },
-    }, h('span', { class: 'sw-key' }, i < 9 ? String(i + 1) : ''), color, name,
-      h('button', { type: 'button', class: `icon-btn${s.grad ? ' on' : ''}`, title: s.grad ? 'Remove gradient' : 'Add a gradient', 'aria-label': 'Gradient', 'aria-pressed': String(!!s.grad),
-        onclick: () => app.editSwatch(s.id, { grad: s.grad ? null : { kind: 'linear', color2: shade(s.color), angle: 90 } }) }, icon('gradient')));
-    list.append(row);
-    if (s.grad && app.swatch === s.id) {
-      const c2 = h('input', { type: 'color', value: s.grad.color2, 'aria-label': 'Second colour' }) as HTMLInputElement;
-      c2.addEventListener('change', () => app.editSwatch(s.id, { grad: { ...s.grad!, color2: c2.value } }));
-      list.append(h('div', { class: 'sw-grad' }, h('span', {}, 'to'), c2,
-        h('select', { 'aria-label': 'Gradient shape', onchange: (e: Event) => app.editSwatch(s.id, { grad: { ...s.grad!, kind: (e.target as HTMLSelectElement).value as 'linear' | 'radial' } }) },
-          h('option', { value: 'linear', selected: s.grad.kind === 'linear' }, 'Straight'), h('option', { value: 'radial', selected: s.grad.kind === 'radial' }, 'Round')),
-        slider('Angle', s.grad.angle, 0, 360, (v) => app.editSwatch(s.id, { grad: { ...s.grad!, angle: v } }, false), '°')));
-    }
-  });
+  const add = () => {
+    const color = NEW_SWATCH_COLOURS.find((c) => !p.swatches.some((s) => s.color.toLowerCase() === c)) ?? NEW_SWATCH_COLOURS[0]!;
+    if (!app.addSwatch(color)) toast('This palette is full.');
+  };
+  const list = h('div', { class: 'swatches', role: 'group', 'aria-label': 'Swatches' }, ...p.swatches.map((s, i) => {
+    const on = s.id === app.swatch;
+    const chip = h('span', { class: 'swatch-chip' }, on ? icon('ok', 'icon swatch-picked') : null);
+    chip.style.background = swatchChipFill(s);
+    return h('button', { type: 'button', class: 'swatch-tile', 'aria-pressed': String(on),
+      title: i < 9 ? `${s.name} (${i + 1})` : s.name, 'data-swatch-focus': `swatch-${s.id}`,
+      'aria-keyshortcuts': i < 9 ? String(i + 1) : null, onclick: () => app.selectSwatch(s.id) },
+      chip, h('span', { class: 'swatch-label' }, s.name));
+  }), h('button', { type: 'button', class: 'swatch-tile swatch-add', 'data-swatch-focus': 'add',
+    'aria-label': 'Add swatch', onclick: add }, h('span', { class: 'swatch-chip' }, icon('plus')), h('span', { class: 'swatch-label' }, 'Add')));
+  const selected = p.swatches.find((s) => s.id === app.swatch);
+  if (!selected) return section('Swatches', list);
+
+  const preview = (color: string) => {
+    app.editSwatch(selected.id, { color }, false);
+    const chip = list.querySelector<HTMLElement>('.swatch-tile[aria-pressed="true"] .swatch-chip');
+    if (chip) chip.style.background = swatchChipFill(selected);
+  };
+  const tools = h('div', { class: 'swatch-tools' },
+    h('label', { class: 'btn swatch-colour' }, icon('picker'), 'Colour',
+      swatchColour(selected.color, `${selected.name} colour`, 'colour', (color) => app.editSwatch(selected.id, { color }), preview)),
+    h('button', { type: 'button', class: 'btn swatch-remove', 'data-swatch-focus': 'remove', 'aria-label': `Remove ${selected.name}`,
+      onclick: () => { const message = app.removeSwatch(selected.id); toast(message ?? `Removed ${selected.name}. Undo to restore it.`); } }, icon('trash'), 'Remove'));
+  return section('Swatches', list, tools, swatchOptions(app, selected));
+}
+
+function swatchColour(value: string, label: string, focus: string, update: (value: string) => void, preview?: (value: string) => void): HTMLInputElement {
+  const input = h('input', { type: 'color', value, 'aria-label': label, 'data-swatch-focus': focus });
+  if (preview) input.addEventListener('input', () => preview(input.value));
+  input.addEventListener('change', () => { preview?.(value); if (input.value !== value) update(input.value); });
+  return input;
+}
+
+function swatchOptions(app: App, swatch: Swatch): HTMLElement {
+  const { id, name, color, grad } = swatch;
+  const edit = (change: Partial<Pick<Swatch, 'name' | 'color' | 'grad'>>) => app.editSwatch(id, change);
+  const textField = (label: string, value: string, focus: string, width: number, update: (input: HTMLInputElement) => void) => {
+    const input = h('input', { type: 'text', value, maxlength: width, 'data-swatch-focus': focus, spellcheck: 'false' });
+    input.addEventListener('change', () => update(input));
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); update(input); } });
+    return h('label', { class: 'field' }, label, input);
+  };
+  const options = h('details', { class: 'swatch-options' }, h('summary', {}, icon('more'), 'Swatch options'),
+    h('div', { class: 'swatch-fields' },
+      textField('Name', name, 'name', 100, (input) => {
+        const next = input.value.trim() || name;
+        if (next !== name) edit({ name: next });
+        else input.value = name;
+      }),
+      textField('Hex', color.toUpperCase(), 'hex', 7, (input) => {
+        const hex = input.value.trim().replace(/^#/, '').toLowerCase();
+        if (!/^[\da-f]{6}$/.test(hex)) { input.value = color.toUpperCase(); toast('Enter a six-digit hex colour, such as #9FD4C9.'); }
+        else if (`#${hex}` !== color) edit({ color: `#${hex}` });
+      })),
+    h('div', { class: 'row swatch-option-actions' },
+      h('button', { type: 'button', class: 'btn', 'aria-pressed': String(!!grad), 'data-swatch-focus': 'gradient',
+        onclick: () => edit({ grad: grad ? null : { kind: 'linear', color2: shade(swatch.color), angle: 90 } }) }, icon('gradient'), 'Gradient'),
+      h('button', { type: 'button', class: 'btn', 'data-swatch-focus': 'duplicate', onclick: () => {
+        if (!app.duplicateSwatch(id)) toast('This palette is full.');
+      } }, icon('copy'), 'Duplicate')));
+  if (!grad) return options;
+  const gradientSettings = h('div', { class: 'swatch-gradient' },
+    h('label', { class: 'field' }, 'Second colour', swatchColour(grad.color2, 'Second colour', 'colour2', (color2) => edit({ grad: { ...grad, color2 } }))),
+    h('label', { class: 'field' }, 'Shape', h('select', { 'data-swatch-focus': 'gradient-shape', onchange: (e: Event) => {
+      edit({ grad: { ...grad, kind: (e.target as HTMLSelectElement).value === 'radial' ? 'radial' : 'linear' } });
+    } }, h('option', { value: 'linear', selected: grad.kind === 'linear' }, 'Straight'), h('option', { value: 'radial', selected: grad.kind === 'radial' }, 'Round'))));
+  options.append(gradientSettings);
+  if (grad.kind === 'linear') {
+    const angle = slider('Angle', grad.angle, 0, 360, (v) => app.editSwatch(id, { grad: { ...grad, angle: v } }, false), '°', () => {
+      const value = Number(angle.querySelector('input')!.value);
+      app.editSwatch(id, { grad }, false);
+      edit({ grad: { ...grad, angle: value } });
+    });
+    angle.querySelector('input')!.dataset.swatchFocus = 'angle';
+    options.append(angle);
+  }
+  return options;
+}
+
+function fillPanel(app: App, host: PanelHost): Node[] {
   const seeds = app.activeFillSeeds(app.di).length, drawingLook = drawingSwatchControls(app);
   return [
-    section('Swatches', list, h('div', { class: 'row' }, btn('New swatch', () => app.addSwatch('#9fd4c9'), 'plus')),
-      h('p', { class: 'muted small' }, 'Change a swatch and every drawing that uses it changes too. Swatches are also the parts that light can stay inside.')),
+    swatchPanel(app),
     ...(drawingLook ? [drawingLook, matteControls(app)] : []),
     inkControls(app),
     sceneControls(app, host),

@@ -283,17 +283,14 @@ export function defaultLights(): Light[] {
   ];
 }
 
-export const STARTER_SWATCHES: Omit<Swatch, 'id'>[] = [
-  { name: 'Skin', color: '#f5c4b3', grad: null },
-  { name: 'Hair', color: '#fac775', grad: { kind: 'linear', color2: '#ba7517', angle: 90 } },
-  { name: 'Coat', color: '#534ab7', grad: null },
-  { name: 'Eyes', color: '#ffffff', grad: null },
-];
+export function defaultSwatch(): Swatch {
+  return { id: 1, name: 'Swatch 1', color: '#9fd4c9', grad: null };
+}
 
 export function newProject(name: string, width: number, height: number, fps = 24): Project {
   return {
     name, width, height, fps, drawings: [], exposures: [],
-    swatches: STARTER_SWATCHES.map((s, i) => ({ ...s, id: i + 1 })),
+    swatches: [defaultSwatch()],
     lights: defaultLights(), shapes: [], seeds: {}, flags: {}, approved: {},
     range: [1, 1], source: { kind: 'images', name }, nextShape: 1,
   };

@@ -9,6 +9,12 @@ type Box = [x0: number, y0: number, x1: number, y1: number];
 /** Each drawing is a set of outlined boxes; `holes` are gaps punched in the outline ink. */
 function shot(drawings: { boxes: Box[]; holes?: Box[] }[]) {
   const p = newProject('Repeat matching test', width, height);
+  p.swatches = [
+    { id: 1, name: 'Skin', color: '#f5c4b3', grad: null },
+    { id: 2, name: 'Hair', color: '#fac775', grad: null },
+    { id: 3, name: 'Coat', color: '#534ab7', grad: null },
+    { id: 4, name: 'Eyes', color: '#ffffff', grad: null },
+  ];
   p.drawings = drawings.map(({ boxes, holes = [] }, di) => {
     const data = new Uint8ClampedArray(width * height * 4);
     const ink = (x: number, y: number) => { data[cell(x, y) * 4 + 3] = 255; };

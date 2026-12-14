@@ -15,7 +15,7 @@ import { MODE_TOOLS, type App, type Mode, type PixelFinding, type Tool } from '.
 import { ask } from './dialog';
 import { h, toast } from './dom';
 import { icon, type IconName } from './icons';
-import { renderPanel, type PanelHost } from './panels';
+import { renderPanel, swatchChipFill, type PanelHost } from './panels';
 import { STYLE_INFO, type ScreenStyle } from './prefs';
 import { readBitmap, ReferencePanel } from './reference';
 import { Timeline } from './timeline';
@@ -127,6 +127,8 @@ export class Workspace {
   private panelOpen = true;
   private mobileSettingsOpen = false;
   private panelNeedsPausedFrame = false;
+  private swatchFieldPointer: number | null = null;
+  private swatchPanelPending = false;
   private panelMode?: Mode;
   private raf = 0;
   private needFrame = true;
@@ -146,6 +148,19 @@ export class Workspace {
       this.syncSettings();
       if (this.el.isConnected) this.fit();
     });
+    this.panelContent.addEventListener('pointerdown', (e) => {
+      if (this.swatchFieldPointer !== null || !document.activeElement?.matches('.swatch-fields input')) return;
+      this.swatchFieldPointer = e.pointerId;
+      const release = (event: PointerEvent) => {
+        if (event.pointerId !== this.swatchFieldPointer) return;
+        this.swatchFieldPointer = null;
+        window.removeEventListener('pointerup', release, true);
+        window.removeEventListener('pointercancel', release, true);
+        requestAnimationFrame(() => { if (this.swatchPanelPending) this.panelRender(); });
+      };
+      window.addEventListener('pointerup', release, true);
+      window.addEventListener('pointercancel', release, true);
+    }, true);
     app.on((what) => {
       if (this.space && this.handFor && (app.tool !== this.handFor.tool || app.mode !== this.handFor.mode)) this.setHand(false);
       if (what === 'all' || what === 'frame' || what === 'panel' || app.mode !== 'light') {
@@ -165,7 +180,11 @@ export class Workspace {
         else this.panelRender();
       }
       else if (what === 'canvas') this.needFrame = true;
-      else if (what === 'panel') { this.panelRender(); this.railRender(); }
+      else if (what === 'panel') {
+        this.panelRender(); this.railRender();
+        const strip = this.top.querySelector<HTMLElement>('.swatch-strip');
+        if (strip) this.renderSwatchStrip(strip);
+      }
       else if (what === 'timeline') {
         this.timeline.render();
         if (!app.playing && this.panelNeedsPausedFrame) this.panelRender();
@@ -265,9 +284,8 @@ export class Workspace {
         title: `${m.label}: ${m.help}`, onclick: () => app.setMode(m.id),
       }, h('span', { class: 'mode-n' }, String(i + 1)), icon(m.icon), h('span', { class: 'mode-l' }, m.label))));
     const strip = style === 'studio' && (app.mode === 'fill' || app.mode === 'check')
-      ? h('div', { class: 'swatch-strip', role: 'radiogroup', 'aria-label': 'Swatches' }, ...p.swatches.map((s, i) =>
-        h('button', { type: 'button', role: 'radio', 'aria-checked': String(app.swatch === s.id), class: `strip-sw${app.swatch === s.id ? ' on' : ''}`, style: `background:${s.color}`, title: `${i + 1} ${s.name}`, onclick: () => { app.swatch = s.id; app.emit('panel'); this.topRender(); } })))
-      : null;
+      ? h('div', { class: 'swatch-strip', role: 'group', 'aria-label': 'Quick swatches' }) : null;
+    if (strip) this.renderSwatchStrip(strip);
     this.top.replaceChildren(...[
       ib('home', 'Home', () => { this.setReferenceVisible(false); this.host.home(); }, { class: 'icon-btn workspace-home' }),
       h('div', { class: 'brand-sm' }, h('b', {}, 'TieDown'), h('span', { class: 'shot-name', title: p.name }, p.name), app.dirty ? h('span', { class: 'dirty', title: 'Not saved yet' }, '•') : null),
@@ -284,6 +302,18 @@ export class Workspace {
         ib('tour', 'Take the tour', this.host.tour),
         ib('book', 'Manual', this.host.manual),
         style === 'minimal' ? ib('customize', this.panelOpen ? 'Hide panel' : 'Show panel', () => { this.panelOpen = !this.panelOpen; this.renderAll(); }) : null)].filter((n): n is HTMLElement => !!n));
+  }
+
+  private renderSwatchStrip(strip: HTMLElement): void {
+    const app = this.app, active = document.activeElement as HTMLElement | null;
+    const restore = strip.contains(active) ? active?.dataset.swatchFocus : undefined;
+    strip.replaceChildren(...app.project!.swatches.map((s) => {
+      const button = h('button', { type: 'button', 'aria-label': s.name, 'aria-pressed': String(app.swatch === s.id),
+        class: 'strip-sw', title: s.name, 'data-swatch-focus': `quick-${s.id}`, onclick: () => app.selectSwatch(s.id) });
+      button.style.background = swatchChipFill(s);
+      return button;
+    }));
+    if (restore) strip.querySelector<HTMLElement>(`[data-swatch-focus="${restore}"]`)?.focus({ preventScroll: true });
   }
 
   // ---- tool rail
@@ -360,18 +390,24 @@ export class Workspace {
   }
 
   private panelRender(): void {
+    // Committing a swatch text field on blur can happen before the next button gets its click.
+    if (this.swatchFieldPointer !== null && this.app.mode === 'fill') { this.swatchPanelPending = true; return; }
+    this.swatchPanelPending = false;
     this.panelNeedsPausedFrame = false;
     const app = this.app;
     const compact = this.compactLayout.matches, samePanel = !compact || this.panelMode === app.mode;
     const scrollbox = compact ? this.panelContent : this.panel;
     const scroll = samePanel ? scrollbox.scrollTop : 0;
     const open = new Set(samePanel ? [...this.panelContent.querySelectorAll('details[open] > summary')].map((d) => d.textContent) : []);
+    const active = document.activeElement as HTMLElement | null;
+    const focus = samePanel && this.panelContent.contains(active) ? active?.dataset.swatchFocus : undefined;
     this.panelMode = app.mode;
     const controls = app.mode !== 'light' || app.light.covers ? null : app.tool === 'pen' ? this.pointControls :
       app.tool === 'corners' && app.selected ? this.curveControls(app.selected) : null;
     this.panelContent.replaceChildren(renderPanel(app, this.host, controls, (finding, spot) => this.locatePixel(finding, spot)));
     this.panelContent.querySelectorAll('details').forEach((d) => { if (open.has(d.querySelector('summary')?.textContent ?? '')) d.open = true; });
     scrollbox.scrollTop = scroll;
+    if (focus) this.panelContent.querySelector<HTMLElement>(`[data-swatch-focus="${focus}"]`)?.focus({ preventScroll: true });
   }
 
   // ---- canvas
@@ -755,7 +791,7 @@ export class Workspace {
         } else this.drag = { kind: 'brush', ...base };
         break;
       case 'brush': case 'ink': this.drag = { kind: 'brush', ...base }; break;
-      case 'picker': { const s = app.swatchAt(x, y); if (s) { app.swatch = s; app.emit('panel'); toast(`Picked ${app.project.swatches.find((q) => q.id === s)?.name}`); } else toast('No colour there yet.'); break; }
+      case 'picker': { const s = app.swatchAt(x, y); if (s) { app.selectSwatch(s); toast(`Picked ${app.project.swatches.find((q) => q.id === s)?.name}`); } else toast('No colour there yet.'); break; }
       case 'edit': case 'corners': {
         const selected = app.tool === 'corners' && app.selected?.light === app.lightId ? app.selected : null;
         const radius = (e.pointerType === 'touch' ? 20 : 12) / this.drawingZoom;
@@ -987,6 +1023,7 @@ export class Workspace {
     const t = e.target as HTMLElement;
     if (e.key === 'Escape' && this.mobileSettingsOpen) { this.setMobileSettings(false); return true; }
     if ((e.key === ' ' || e.key === 'Enter') && t?.closest?.('button, summary, input, select, textarea, a[href]')) return false;
+    if (e.key.startsWith('Arrow') && t?.matches('input[type="range"][data-swatch-focus]')) return false;
     if (t && (t.tagName === 'INPUT' && !['checkbox', 'range', 'radio'].includes((t as HTMLInputElement).type) || t.tagName === 'SELECT' || t.tagName === 'TEXTAREA')) return false;
     const k = e.key.toLowerCase(), mod = e.ctrlKey || e.metaKey;
     if (mod && k === 'z') { const l = e.shiftKey ? app.redo() : app.undo(); if (l) toast(`${e.shiftKey ? 'Redid' : 'Undid'} ${l}`); return true; }
@@ -1009,7 +1046,7 @@ export class Workspace {
     if ((e.key === 'Delete' || e.key === 'Backspace') && app.selected) { app.deleteShape(); return true; }
     if (/^[1-9]$/.test(k) && (app.mode === 'fill' || app.mode === 'check')) {
       const s = app.project?.swatches[Number(k) - 1];
-      if (s) { app.swatch = s.id; app.emit('panel'); this.topRender(); }
+      if (s) app.selectSwatch(s.id);
       return true;
     }
     const tool = (Object.keys(TOOL_INFO) as Tool[]).find((q) => TOOL_INFO[q].key.toLowerCase() === k);
