@@ -186,13 +186,20 @@ export function resolvedLightShape(p: Project, shape: Shape): Shape {
 }
 
 /** A fill the student made, kept so it can be repeated on later drawings. */
-export interface Seed { x: number; y: number; swatch: number; area: number; repeated?: true }
+export interface Seed { x: number; y: number; swatch: number; area: number; repeated?: true; reviewed?: true }
+
+type FillBounds = readonly [left: number, top: number, right: number, bottom: number];
+/** Older saves stored only the inclusive bounds. New candidates retain the original flood seed. */
+export type FillCandidate = FillBounds | { bounds: FillBounds; seed: readonly [x: number, y: number] };
+
+export function fillCandidateBounds(candidate: FillCandidate): FillBounds {
+  return 'bounds' in candidate ? candidate.bounds : candidate;
+}
 
 export interface FillReview {
   swatch: number;
   reference: number;
-  /** Candidate bounds on the flagged drawing, with inclusive right and bottom edges. */
-  candidates?: readonly (readonly [number, number, number, number])[];
+  candidates?: readonly FillCandidate[];
 }
 
 export interface ShadowSuggestion {

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { newProject } from '../core/project';
+import { HAND_PAINT, paintOwner } from '../core/fill-ownership';
+import { fillCandidateBounds, newProject } from '../core/project';
 import { App } from '../ui/app';
 
 const width = 120, height = 90;
@@ -145,10 +146,54 @@ describe('Repeat fill matching', () => {
     expect(p.drawings[1]!.paint[cell(44, 37)]).toBe(0);
     expect(p.drawings[1]!.paint[cell(62, 37)]).toBe(0);
     expect(p.drawings[1]!.paint[cell(25, 50)]).toBe(1);
-    expect(app.reviewFor(1)).toEqual({ swatch: 4, reference: 0, candidates: [[42, 35, 46, 39], [60, 35, 64, 39]] });
+    const review = app.reviewFor(1);
+    expect(review).toMatchObject({ swatch: 4, reference: 0 });
+    expect(review?.candidates?.map(fillCandidateBounds)).toEqual([[42, 35, 46, 39], [60, 35, 64, 39]]);
     expect(p.flags[1]).toMatch(/more than one area/i);
     expect(p.drawings[2]!.paint[cell(53, 37)]).toBe(4);
     expect(p.flags[2]).toBeUndefined();
+
+    expect(app.applyFillCandidate(1, review, 25, 50)).toBe(false);
+    expect(app.applyFillCandidate(1, review, 44, 37)).toBe(true);
+    expect(p.drawings[1]!.paint[cell(44, 37)]).toBe(4);
+    expect(paintOwner(p.drawings[1]!.paintOwners, cell(44, 37))).toBe(HAND_PAINT);
+    expect(p.drawings[1]!.paint[cell(62, 37)]).toBe(0);
+    expect(p.flags[1]).toBeUndefined();
+    expect(p.approved[1]).toBeUndefined();
+    expect(app.undo()).toBe('Fill Eyes in Compare');
+    expect(p.drawings[1]!.paint[cell(44, 37)]).toBe(0);
+    expect(app.reviewFor(1)).toBe(review);
+    expect(app.redo()).toBe('Fill Eyes in Compare');
+    expect(app.carryFills().flagged).toBe(0);
+    expect(p.drawings[1]!.paint[cell(44, 37)]).toBe(4);
+    expect(p.drawings[1]!.paint[cell(62, 37)]).toBe(0);
+  });
+
+  it('fills a chosen eye beside a crossing hand while preserving the hand, a stroke and a hand erasure', () => {
+    const face: Box = [20, 20, 86, 66], eye: Box = [50, 34, 56, 40], hand: Box = [48, 20, 58, 66];
+    const { app, p, fill } = shot([{ boxes: [face, eye] }, { boxes: [face, hand, [41, 34, 47, 40], [59, 34, 65, 40]] }]);
+    fill(25, 50, 1);
+    fill(53, 37, 4);
+    app.approve(0);
+    app.gotoDrawing(1);
+    fill(53, 50, 3);
+    app.brushSize = 1;
+    app.brush([[61, 37]], false);
+    app.brush([[63, 37]], true);
+    app.gotoDrawing(0);
+    app.carryFills();
+    const review = p.fillReview?.[1];
+    expect(review?.candidates).toHaveLength(2);
+    // An earlier save can still offer tap-to-fill using its stored candidate bounds.
+    review!.candidates = review!.candidates!.map(fillCandidateBounds);
+    expect(app.applyFillCandidate(1, review!, 62, 37)).toBe(true);
+    const corrected = p.drawings[1]!;
+    expect(corrected.paint[cell(62, 37)]).toBe(4);
+    expect(corrected.paint[cell(53, 50)]).toBe(3);
+    expect(corrected.paint[cell(61, 37)]).toBe(3);
+    expect(corrected.paint[cell(63, 37)]).toBe(0);
+    expect(paintOwner(corrected.paintOwners, cell(63, 37))).toBe(HAND_PAINT);
+    expect(corrected.paint[cell(44, 37)]).toBe(0);
   });
 
   it('withholds a long-distance match when two regions are just as plausible', () => {

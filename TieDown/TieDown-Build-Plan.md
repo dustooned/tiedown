@@ -316,6 +316,8 @@ On a half-size comparison against four swatches in the student blink, counting t
 
 Scan shot now uses an approved drawing to identify the expected colour in later closed regions. Check highlights missing paint or paint that leaks into the open background and can zoom to the patch. On the full-size 29-frame student blink, the normal blink and return produced zero fill-coverage flags. The scan located both planted 12 × 12-pixel defects. The hand-crossing fixture passed with the face and hand colours in their intended areas.
 
+An ambiguous Repeat Fills flag can now be resolved in Compare by tapping an outlined area or choosing its numbered button. Undo restores both the paint and the flag. The two-pocket blink fixture kept the chosen fill after save, reopen, and another Repeat Fills pass. A simulated phone tap on the hand-crossing fixture kept the hand paint, brush correction, erasure, and holds.
+
 - Keep a few test shots with hand-checked mattes, including a head turn, blink, held drawing and hand crossing. Include one picture sequence and one video.
 - After each change, count errors caught, errors missed and false flags.
 - Compare each region with the last approved drawing to catch slow drift. Use the starting drawing as the baseline until a later drawing is approved.

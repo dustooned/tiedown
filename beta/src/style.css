@@ -378,6 +378,11 @@ select.wide, .field select { width: 100%; padding: 5px 8px; border: 1px solid va
 .check-compare figure { margin: 0; min-width: 0; }
 .check-compare figcaption { color: var(--muted); margin-bottom: 4px; }
 .check-compare canvas { display: block; width: 100%; height: auto; background: #f4f2ee; border-radius: var(--radius-xs); }
+.fill-candidates { position: relative; }
+.pick-fill-candidate { cursor: crosshair; touch-action: manipulation; }
+.fill-candidate-number { position: absolute; transform: translate(-50%, -95%); pointer-events: none; border-radius: 4px; background: #33271d; color: #ffbc5f; padding: 0 4px; font-size: 11px; font-weight: 600; }
+.fill-candidate-actions { margin-top: 10px; }
+@media (pointer: coarse) { .fill-candidate-actions .btn { min-height: 44px; } }
 .light-review [hidden] { display: none; }
 .light-review .check-compare { width: min(100%, calc(var(--review-pair-width) + 10px)); margin-inline: auto; }
 .review-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; }

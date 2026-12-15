@@ -2,7 +2,7 @@
  * The side panel: what you can set in the current mode, in plain words, with a short "how" card
  * at the bottom that teaches the step. Everything advanced sits under a "More" fold.
  */
-import { gradientAngle, hasShapeAngle, holdsLocked, lineStyleOf, resolvedLightShape, supportsDirectionalEdge, swatchName, type DirectionalEdge, type Gradient, type LightId, type ShadowSuggestion, type Shape, type Swatch } from '../core/project';
+import { fillCandidateBounds, gradientAngle, hasShapeAngle, holdsLocked, lineStyleOf, resolvedLightShape, supportsDirectionalEdge, swatchName, type DirectionalEdge, type FillCandidate, type Gradient, type LightId, type ShadowSuggestion, type Shape, type Swatch } from '../core/project';
 import { canCarryShadow, shadowSuggestionApplies } from '../core/shadow-transfer';
 import { naturalCompare } from '../core/sequence';
 import { exportPngLayers, exportPngSequence, download } from '../io/exportpng';
@@ -389,18 +389,7 @@ function checkPanel(app: App, locatePixel: LocateFinding): Node[] {
       h('div', { class: 'row' },
         p.approved[di] ? btn('Unapprove', () => app.approve(di, false), 'close') : btn('Looks right', () => { app.approve(di); app.nextFlag(); }, 'ok', 'btn primary'),
         btn('Next flag', () => { if (!app.nextFlag()) toast('No flags left.'); }, 'next'),
-        review ? btn('Compare', () => {
-          app.stop();
-          const preview = (drawing: number, label: string, showCandidates = false) => h('figure', {},
-            h('figcaption', {}, `${label} · Drawing ${drawing + 1}`), checkPreview(p, drawing, review.swatch, showCandidates ? review.candidates : undefined));
-          const baseline = p.approved[review.reference] ? 'Last approved' : 'Reference';
-          const body = h('div', {},
-            h('p', {}, p.flags[di]!),
-            review.candidates?.length ? h('p', { class: 'muted small' }, 'Dashed outlines mark the possible areas on the flagged drawing.') : null,
-            review.swatch !== undefined ? h('p', { class: 'muted small' }, `${swatchName(p, review.swatch)} is highlighted in amber where it has paint.`) : null,
-            h('div', { class: 'check-compare' }, preview(review.reference, baseline), preview(di, 'Flagged', true)));
-          void ask('Compare fills', body, [{ label: 'Back to drawing', value: true, primary: true }], false, 'check-dialog');
-        }, 'compare') : null)),
+        review ? btn('Compare', () => compareFills(app, di, review), 'compare') : null)),
     ...shadowCheck(app),
     app.pixelScan?.tracking.length ? fold(`Tracking gaps (${app.pixelScan.tracking.length})`,
       ...app.pixelScan.tracking.slice(0, 100).map(({ shape, exposure, frame }) => btn(`Frame ${frame} · ${swatchName(p, shape.part)} · Shape ${shape.id}`, () => {
@@ -416,6 +405,51 @@ function checkPanel(app: App, locatePixel: LocateFinding): Node[] {
       app.view.partView ? partSelect(app) : null,
       toggle('Onion skin: see the drawing before', app.view.onion, (v) => { app.view.onion = v; app.emit('canvas'); }, 'Shortcut O')),
   ];
+}
+
+function compareFills(app: App, di: number, review: NonNullable<ReturnType<App['reviewFor']>>): void {
+  const p = app.project!;
+  app.stop();
+  const baseline = p.approved[review.reference] ? 'Last approved' : 'Reference';
+  const name = review.swatch === undefined ? undefined : swatchName(p, review.swatch);
+  const candidates = review.candidates ?? [];
+  void ask<boolean>('Compare fills', (close) => {
+    const flagged = checkPreview(p, di, review.swatch, candidates);
+    const target = h('div', { class: 'fill-candidates' }, flagged);
+    const status = h('p', { class: 'muted small', role: 'status' });
+    const apply = (x: number, y: number, candidate?: FillCandidate) => {
+      if (app.project !== p || !app.applyFillCandidate(di, review, x, y, candidate)) {
+        status.textContent = 'Choose inside an open, outlined area. If the outlines have changed, run Repeat Fills again.';
+        return;
+      }
+      close(true);
+      toast(`Filled ${name} on drawing ${di + 1}. Undo restores the original paint and flag.`);
+    };
+    const actions = h('div', { class: 'row fill-candidate-actions' });
+    if (candidates.length) {
+      flagged.addEventListener('click', (event) => {
+        const box = flagged.getBoundingClientRect();
+        apply(Math.floor((event.clientX - box.left) / box.width * p.width), Math.floor((event.clientY - box.top) / box.height * p.height));
+      });
+      flagged.classList.add('pick-fill-candidate');
+      for (const [i, candidate] of candidates.entries()) {
+        if (!('seed' in candidate)) continue;
+        const [left, top, right] = fillCandidateBounds(candidate);
+        const marker = h('span', { class: 'fill-candidate-number', 'aria-hidden': 'true' }, String(i + 1));
+        marker.style.left = `${((left + right + 1) / 2 / p.width) * 100}%`;
+        marker.style.top = `${top / p.height * 100}%`;
+        target.append(marker);
+        actions.append(btn(`Fill area ${i + 1}`, () => apply(...candidate.seed, candidate), 'fill'));
+      }
+    }
+    return h('div', {}, h('p', {}, p.flags[di]!),
+      candidates.length ? h('p', { class: 'muted small' }, `Tap an outlined area to fill it with ${name}.`) :
+        name ? h('p', { class: 'muted small' }, `${name} is highlighted in amber where it has paint.`) : null,
+      h('div', { class: 'check-compare' },
+        h('figure', {}, h('figcaption', {}, `${baseline} · Drawing ${review.reference + 1}`), checkPreview(p, review.reference, review.swatch)),
+        h('figure', {}, h('figcaption', {}, `Flagged · Drawing ${di + 1}`), target)),
+      actions.childElementCount ? actions : null, candidates.length ? status : null);
+  }, [{ label: 'Back to drawing', value: false, primary: !candidates.length }], false, 'check-dialog');
 }
 
 function pixelCheck(app: App, locate: LocateFinding): HTMLElement {

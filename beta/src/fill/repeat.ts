@@ -30,6 +30,7 @@ interface Region {
   pixels: Int32Array;
   count: number;
   bounds: readonly [number, number, number, number];
+  seed: readonly [number, number];
   /** Pixels per colour from the previous drawing. */
   before: Map<number, number>;
   cx: number;
@@ -108,7 +109,7 @@ function collect(map: FillMap, previous: Uint8Array, points: Iterable<number>, l
       const old = previous[i]!;
       if (old) before.set(old, (before.get(old) ?? 0) + 1);
     }
-    regions.push({ pixels, count: n, bounds: [found.x0, found.y0, found.x1, found.y1], before, cx: sx / n, cy: sy / n,
+    regions.push({ pixels, count: n, bounds: [found.x0, found.y0, found.x1, found.y1], seed: [x, y], before, cx: sx / n, cy: sy / n,
       edge: found.x0 === 0 || found.y0 === 0 || found.x1 === w - 1 || found.y1 === h - 1 });
   }
 }
@@ -121,7 +122,7 @@ function* sample(n: number, step: number, keep: (i: number) => boolean) {
 /** Stage one drawing so propagation can revise its own pixels without touching existing work. */
 export function repeatDrawing(
   d: Drawing, map: FillMap, previous: Uint8Array, seeds: readonly Seed[], name: (id: number) => string,
-  stale: ReadonlySet<number> = new Set(),
+  stale: ReadonlySet<number> = new Set(), reviewed: readonly Seed[] = [],
 ): { paint: Uint8Array; owners: Uint8Array; seeds: Seed[]; issue: FillIssue | null; covered: ReadonlySet<number> } {
   const { w, h } = map, N = w * h;
   const paint = d.paint.slice();
@@ -168,14 +169,20 @@ export function repeatDrawing(
     const index = issues.findIndex(({ issue, soft }) => soft && issue.swatch === swatch);
     if (index >= 0) issues.splice(index, 1);
   };
-  const deferMatch = (swatch: number, matches: Region[]) => {
+  const chooseMatch = (swatch: number, matches: Region[]): { region: Region; reviewed: boolean } | undefined => {
+    if (matches.length < 2) return matches[0] && { region: matches[0], reviewed: false };
+    const chosen = matches.find((region) => reviewed.some((seed) => seed.swatch === swatch &&
+      regions[labels[seed.y * w + seed.x]!] === region));
     for (const region of matches) {
+      if (region === chosen) continue;
       blocked.add(region);
       owner.delete(region);
     }
     discardSoft(swatch);
+    if (chosen) return { region: chosen, reviewed: true };
     issues.push({ rank: 1, issue: { swatch, reason: `${name(swatch)} could fit in more than one area. Check where the colour should go`,
-      candidates: matches.slice(0, 4).map((r) => r.bounds) } });
+      candidates: matches.slice(0, 4).map(({ bounds, seed }) => ({ bounds, seed })) } });
+    return undefined;
   };
   for (const r of regions) {
     let swatch = 0, most = 0;
@@ -246,9 +253,8 @@ export function repeatDrawing(
       const sized = Math.abs(r.count - size) / size;
       return off > reach || sized > 0.35 ? Infinity : sized + off / reach;
     });
-    const [pick] = matches;
+    const pick = chooseMatch(seed.swatch, matches)?.region;
     if (!pick) continue;
-    if (matches.length > 1) { deferMatch(seed.swatch, matches); continue; }
     owner.set(pick, seed.swatch);
     claimed.add(pick);
     matched.add(seed.swatch);
@@ -265,13 +271,14 @@ export function repeatDrawing(
       const size = Math.abs(r.count - part) / Math.max(1, part);
       return size > 0.5 ? Infinity : size + Math.hypot(r.cx - seed.x, r.cy - seed.y) / Math.max(w, h);
     });
-    if (matches.length > 1) { deferMatch(seed.swatch, matches); continue; }
-    const [best] = matches;
+    const choice = chooseMatch(seed.swatch, matches);
+    if (!choice && matches.length > 1) continue;
+    const best = choice?.region;
     if (best) {
       owner.set(best, seed.swatch);
       matched.add(seed.swatch);
       discardSoft(seed.swatch);
-      report(2, seed.swatch, `${name(seed.swatch)} moved a long way. Check that it landed on the right part`);
+      if (!choice?.reviewed) report(2, seed.swatch, `${name(seed.swatch)} moved a long way. Check that it landed on the right part`);
     } else if (!issues.some(({ issue, soft }) => soft && issue.swatch === seed.swatch)) {
       report(1, seed.swatch, `No paint found for ${name(seed.swatch)} on this drawing`);
     }

@@ -5,7 +5,7 @@
 import { areas, comparePartAreas } from '../core/check';
 import { detectDevice, type DeviceInfo } from '../core/device';
 import { fillCoverage, fillReference, type FillCoverage, type FillReference } from '../core/fill-coverage';
-import { HAND_PAINT, paintOwner, paintOwners, setPaintOwner } from '../core/fill-ownership';
+import { HAND_PAINT, paintOwner, paintOwners, REPEATED_PAINT, setPaintOwner } from '../core/fill-ownership';
 import { History } from '../core/history';
 import { lightingChanges, sampleLighting, type LightChange } from '../core/light-check';
 import { outlinePoints, shiftDuringHold, type Point } from '../core/lightpath';
@@ -14,8 +14,8 @@ import { automaticShadowTone, hexRgb, pixelRgb } from '../core/paint';
 import { lightingSpill, paintSpecks, type PixelReport } from '../core/pixel-check';
 import { samePixels } from '../core/sequence';
 import {
-  circlePoints, exposureAt, exposureStarts, holdProgress, holdsLocked, lightOpacity, lineStyleOf, movesInHold, nextSwatchId, ORIGINAL_PAINT, setKey, squarePoints, swatchName, totalFrames,
-  type DirectionalEdge, type Drawing, type FillReview, type Gradient, type Key, type LightId, type LightTexture, type LineStyle, type PaintLook, type Project, type ReferenceImage, type Seed, type ShadowSettings, type ShadowSuggestion, type Shape, type Swatch,
+  circlePoints, exposureAt, exposureStarts, fillCandidateBounds, holdProgress, holdsLocked, lightOpacity, lineStyleOf, movesInHold, nextSwatchId, ORIGINAL_PAINT, setKey, squarePoints, swatchName, totalFrames,
+  type DirectionalEdge, type Drawing, type FillCandidate, type FillReview, type Gradient, type Key, type LightId, type LightTexture, type LineStyle, type PaintLook, type Project, type ReferenceImage, type Seed, type ShadowSettings, type ShadowSuggestion, type Shape, type Swatch,
 } from '../core/project';
 import { canCarryShadow, proposedLightPath, shadowSuggestionApplies, trackedLight, trackedPose, warpShadows } from '../core/shadow-transfer';
 import { DEFAULT_FILL, fillFrom, isBackground, polygonMask, prepareFill, type FillMap, type FillOptions } from '../fill/fill';
@@ -202,7 +202,7 @@ export class App {
   }
 
   /** Mark a deliberate edit, even when an eraser clears an area that is already empty. */
-  private paintPixels(di: number, idx: number[] | Int32Array, value: number, label: string, seed?: Seed): void {
+  private paintPixels(di: number, idx: number[] | Int32Array, value: number, label: string, seed?: Seed, resolved?: FillReview): void {
     const p = this.project!, d = p.drawings[di]!;
     const changed: number[] = [], old: number[] = [];
     const hadOwners = !!d.paintOwners;
@@ -214,8 +214,10 @@ export class App {
     }
     const previousSeeds = p.seeds[di];
     const hasSeed = seed && previousSeeds?.some((s) => !s.repeated && s.swatch === seed.swatch && Math.hypot(s.x - seed.x, s.y - seed.y) < 4);
-    if (!changed.length && (!seed || hasSeed)) return;
-    const seeds = seed ? [...(previousSeeds ?? []).filter((s) => Math.hypot(s.x - seed.x, s.y - seed.y) >= 4), seed] : previousSeeds;
+    if (!changed.length && (!seed || hasSeed) && !resolved) return;
+    const seeds = seed ? [...(previousSeeds ?? []).filter((s) => seed.reviewed ? s.x !== seed.x || s.y !== seed.y :
+      Math.hypot(s.x - seed.x, s.y - seed.y) >= 4), seed] : previousSeeds;
+    const previousFlag = resolved && p.flags[di];
     const apply = (edited: boolean) => {
       if (changed.length) {
         const owners = d.paintOwners ??= paintOwners(d.paint.length);
@@ -227,6 +229,10 @@ export class App {
         d.rev++;
       }
       if (seed) replaceEntry(p.seeds, di, edited ? seeds : previousSeeds);
+      if (resolved) {
+        replaceEntry(p.flags, di, edited ? undefined : previousFlag);
+        replaceEntry(p.fillReview!, di, edited ? undefined : resolved);
+      }
       this.touch();
       if (seed) this.emit('panel');
     };
@@ -430,6 +436,40 @@ export class App {
     return near !== undefined && near !== di ? { reference: near } : null;
   }
 
+  /** Apply the reviewed swatch to one candidate, with the flag and paint in the same Undo step. */
+  applyFillCandidate(di: number, expected: ReturnType<App['reviewFor']>, x: number, y: number, choice?: FillCandidate): boolean {
+    const p = this.project, review = p?.fillReview?.[di];
+    if (!p || !review || review !== expected || !p.flags[di] || p.approved[di]) return false;
+    if (!p.swatches.some((s) => s.id === review.swatch) || (choice && !review.candidates?.includes(choice))) return false;
+    const map = this.mapFor(di), d = p.drawings[di]!, tap = y * map.w + x;
+    if (!Number.isInteger(x) || !Number.isInteger(y) || x < 0 || y < 0 || x >= map.w || y >= map.h || map.barrier[tap]) return false;
+    for (const candidate of choice ? [choice] : review.candidates ?? []) {
+      const [left, top, right, bottom] = fillCandidateBounds(candidate);
+      if (x < left || x > right || y < top || y > bottom) continue;
+      const [sx, sy] = 'seed' in candidate ? candidate.seed : [x, y];
+      const r = fillFrom(map, sx, sy, true);
+      if (!r?.mask[tap] || r.x0 !== left || r.y0 !== top || r.x1 !== right || r.y1 !== bottom || isBackground(r, map.w, map.h)) continue;
+      const idx: number[] = [];
+      let seed: Seed | undefined, nearest = Infinity;
+      for (let yy = top; yy <= bottom; yy++) for (let xx = left; xx <= right; xx++) {
+        const i = yy * map.w + xx;
+        if (!r.mask[i]) continue;
+        const paint = d.paint[i], owner = paintOwner(d.paintOwners, i);
+        if (paint !== review.swatch && owner !== REPEATED_PAINT && (paint || owner === HAND_PAINT)) continue;
+        idx.push(i);
+        if (map.barrier[i]) continue;
+        const distance = (xx - x) ** 2 + (yy - y) ** 2;
+        if (distance >= nearest) continue;
+        nearest = distance;
+        seed = { x: xx, y: yy, area: r.count, swatch: review.swatch, reviewed: true };
+      }
+      if (!seed) return false;
+      this.paintPixels(di, idx, review.swatch, `Fill ${swatchName(p, review.swatch)} in Compare`, seed, review);
+      return true;
+    }
+    return false;
+  }
+
   /** Repeat forward once per drawing, and use approvals as checkpoints. */
   carryFills(): { processed: number; flagged: number } {
     const p = this.project;
@@ -485,7 +525,9 @@ export class App {
       visited.add(di);
       processed++;
       const before = { paint: d.paint, owners: d.paintOwners, seeds: p.seeds[di], flag: p.flags[di], review: p.fillReview?.[di] };
-      const guess = repeatDrawing(d, this.mapFor(di), previous, seeds, (id) => swatchName(p, id), stale);
+      const manual = (before.seeds ?? []).filter((s) => !s.repeated);
+      const reviewed = manual.filter((s) => s.reviewed && d.paint[s.y * p.width + s.x] === s.swatch);
+      const guess = repeatDrawing(d, this.mapFor(di), previous, seeds, (id) => swatchName(p, id), stale, reviewed);
       const filled = areas(guess.paint);
       const issue = guess.issue ?? comparePartAreas(baseline, filled, (id) => {
         if (!tracked.has(id)) return null;
@@ -494,7 +536,6 @@ export class App {
         if (beforeArea <= referencePaint * 0.12 && afterArea < beforeArea && guess.covered.has(id)) return null;
         return swatchName(p, id);
       });
-      const manual = (before.seeds ?? []).filter((s) => !s.repeated);
       const repeated = guess.seeds.filter((s) => !manual.some((m) => m.swatch === s.swatch && Math.hypot(m.x - s.x, m.y - s.y) < 4));
       const after: RepeatState = {
         paint: guess.paint, owners: guess.owners.some(Boolean) ? guess.owners : undefined, seeds: [...manual, ...repeated],

@@ -3,7 +3,7 @@
  * Every layer can also be drawn alone (for PNG export and the export switches).
  */
 import {
-  gradientAngle, lightOpacity, lineStyleOf, ORIGINAL_PAINT, resolvedLightShape, supportsDirectionalEdge,
+  fillCandidateBounds, gradientAngle, lightOpacity, lineStyleOf, ORIGINAL_PAINT, resolvedLightShape, supportsDirectionalEdge,
   type DirectionalEdge, type Drawing, type FillReview, type Gradient, type Light, type Project, type ShadowSuggestion, type Shape,
 } from '../core/project';
 import { fadeOutline, pathBounds, pointFeatherOutline, posedLightPath, shiftDuringHold, traceLightPath, type LightPath } from '../core/lightpath';
@@ -247,7 +247,8 @@ export function checkPreview(p: Project, di: number, swatch?: number, candidates
     }
     g.restore();
   }
-  for (const [left, top, right, bottom] of candidates) {
+  for (const candidate of candidates) {
+    const [left, top, right, bottom] = fillCandidateBounds(candidate);
     const x = left * c.width / p.width, y = top * c.height / p.height;
     const w = (right - left + 1) * c.width / p.width, h = (bottom - top + 1) * c.height / p.height;
     g.strokeStyle = '#30271c'; g.lineWidth = 4; g.setLineDash([]); g.strokeRect(x, y, w, h);
