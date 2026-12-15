@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import { App } from '../ui/app';
 import { fillCoverage, fillReference } from './fill-coverage';
-import type { Drawing } from './project';
+import { HAND_PAINT, paintOwner, paintOwners, setPaintOwner } from './fill-ownership';
+import { newProject, type Drawing } from './project';
 
 const width = 120, height = 90;
 const cell = (x: number, y: number) => y * width + x;
@@ -53,6 +55,43 @@ describe('ink-boundary fill review', () => {
     expect(check(target)).toEqual([]);
     const unpaintedHand = drawing([face, part], [[face, 1], [part, 0]]);
     expect(check(unpaintedHand)).toEqual([]);
+  });
+
+  it('fills exactly the scanned gap around an intentional erasure and restores its flag on undo', () => {
+    const hand: Box = [58, 20, 86, 66];
+    const prior = drawing([face], [[face, 1]]), target = drawing([face, hand], [[face, 1], [hand, 3]]);
+    const clean = target.paint.slice(), erased = cell(39, 39);
+    target.paintOwners = paintOwners(target.paint.length);
+    setPaintOwner(target.paintOwners, erased, HAND_PAINT);
+    for (let y = 34; y < 46; y++) for (let x = 34; x < 46; x++) target.paint[cell(x, y)] = 0;
+    const withGap = target.paint.slice();
+    clean[erased] = 0;
+    const p = newProject('Check repair', width, height);
+    p.source.kind = 'tiedown';
+    p.drawings = [prior, target];
+    p.exposures = [{ drawing: 0, length: 2 }, { drawing: 1, length: 3 }];
+    p.approved[0] = true;
+    const app = new App();
+    app.load(p);
+    const [gap] = check(target, prior);
+    expect(gap).toMatchObject({ kind: 'fill-gap', count: 143 });
+    const finding = { ...gap!, drawing: 1, exposure: 1, frame: 3, reference: 0 };
+    const other = { ...finding, kind: 'fill-leak' as const };
+    app.pixelScan = { drawings: 2, fillReferences: 1, findings: [finding, other], tracking: [] };
+    expect(app.applyFillPatch(other)).toBe(0);
+    expect(app.applyFillPatch({ ...finding })).toBe(0);
+    expect(app.applyFillPatch(finding)).toBe(143);
+    expect(target.paint).toEqual(clean);
+    expect(paintOwner(target.paintOwners, cell(38, 39))).toBe(HAND_PAINT);
+    expect(paintOwner(target.paintOwners, erased)).toBe(HAND_PAINT);
+    expect(app.pixelScan.findings).toEqual([other]);
+    expect(check(target, prior)).toEqual([]);
+    expect(app.undo()).toBe('Fill highlighted Swatch 1 patch');
+    expect(target.paint).toEqual(withGap);
+    expect(app.pixelScan.findings).toEqual([finding, other]);
+    expect(app.redo()).toBe('Fill highlighted Swatch 1 patch');
+    expect(target.paint).toEqual(clean);
+    expect(app.pixelScan.findings).toEqual([other]);
   });
 
   it('locates foreground paint that escapes through a gap into the surrounding open area', () => {

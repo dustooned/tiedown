@@ -1,3 +1,4 @@
+import { HAND_PAINT, paintOwner } from './fill-ownership';
 import type { PixelReport, PixelSpot } from './pixel-check';
 import { ORIGINAL_PAINT, type Drawing } from './project';
 
@@ -120,8 +121,10 @@ export function fillCoverage(drawing: Drawing, width: number, threshold: number,
   for (let i = 0; i < length; i++) {
     const id = ink.labels[i]!, swatch = paint[i]!;
     if (!id || !interior(ink.labels, i, id, width)) continue;
-    if (!swatch) marks[i] = expected[id]!;
-    else if (ink.regions[id]!.background && reference.ink.regions[reference.ink.labels[i]!]!.background &&
+    if (!swatch) {
+      const colour = expected[id]!;
+      if (colour && paintOwner(drawing.paintOwners, i) !== HAND_PAINT) marks[i] = colour;
+    } else if (ink.regions[id]!.background && reference.ink.regions[reference.ink.labels[i]!]!.background &&
       !reference.paint[i] && reference.foreground.has(swatch) && !reference.background.has(swatch)) marks[i] = LEAK + swatch;
   }
 

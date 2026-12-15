@@ -53,6 +53,12 @@ interface RepeatState {
   review?: FillReview;
 }
 
+interface PaintEdit {
+  seed?: Seed;
+  updateReview?: (edited: boolean) => void;
+  keepScan?: true;
+}
+
 function replaceEntry<T>(record: Record<number, T>, i: number, value: T | undefined): void {
   if (value === undefined) delete record[i];
   else record[i] = value;
@@ -202,8 +208,9 @@ export class App {
   }
 
   /** Mark a deliberate edit, even when an eraser clears an area that is already empty. */
-  private paintPixels(di: number, idx: number[] | Int32Array, value: number, label: string, seed?: Seed, resolved?: FillReview): void {
+  private paintPixels(di: number, idx: number[] | Int32Array, value: number, label: string, edit: PaintEdit = {}): void {
     const p = this.project!, d = p.drawings[di]!;
+    const { seed, updateReview, keepScan } = edit;
     const changed: number[] = [], old: number[] = [];
     const hadOwners = !!d.paintOwners;
     for (const i of idx) {
@@ -214,10 +221,9 @@ export class App {
     }
     const previousSeeds = p.seeds[di];
     const hasSeed = seed && previousSeeds?.some((s) => !s.repeated && s.swatch === seed.swatch && Math.hypot(s.x - seed.x, s.y - seed.y) < 4);
-    if (!changed.length && (!seed || hasSeed) && !resolved) return;
+    if (!changed.length && (!seed || hasSeed) && !updateReview) return;
     const seeds = seed ? [...(previousSeeds ?? []).filter((s) => seed.reviewed ? s.x !== seed.x || s.y !== seed.y :
       Math.hypot(s.x - seed.x, s.y - seed.y) >= 4), seed] : previousSeeds;
-    const previousFlag = resolved && p.flags[di];
     const apply = (edited: boolean) => {
       if (changed.length) {
         const owners = d.paintOwners ??= paintOwners(d.paint.length);
@@ -229,11 +235,8 @@ export class App {
         d.rev++;
       }
       if (seed) replaceEntry(p.seeds, di, edited ? seeds : previousSeeds);
-      if (resolved) {
-        replaceEntry(p.flags, di, edited ? undefined : previousFlag);
-        replaceEntry(p.fillReview!, di, edited ? undefined : resolved);
-      }
-      this.touch();
+      updateReview?.(edited);
+      this.touch('canvas', keepScan);
       if (seed) this.emit('panel');
     };
     apply(true);
@@ -272,7 +275,7 @@ export class App {
       const distance = (xx - x) ** 2 + (yy - y) ** 2;
       if (distance < nearest) { nearest = distance; seed.x = xx; seed.y = yy; }
     }
-    this.paintPixels(di, idx, this.swatch, `Fill ${swatchName(p, this.swatch)}`, seed);
+    this.paintPixels(di, idx, this.swatch, `Fill ${swatchName(p, this.swatch)}`, { seed });
     return true;
   }
 
@@ -464,10 +467,33 @@ export class App {
         seed = { x: xx, y: yy, area: r.count, swatch: review.swatch, reviewed: true };
       }
       if (!seed) return false;
-      this.paintPixels(di, idx, review.swatch, `Fill ${swatchName(p, review.swatch)} in Compare`, seed, review);
+      const previousFlag = p.flags[di];
+      this.paintPixels(di, idx, review.swatch, `Fill ${swatchName(p, review.swatch)} in Compare`, { seed, updateReview: (edited) => {
+        replaceEntry(p.flags, di, edited ? undefined : previousFlag);
+        replaceEntry(p.fillReview!, di, edited ? undefined : review);
+      } });
       return true;
     }
     return false;
+  }
+
+  /** Fill only the precise missing pixels from the current scan, preserving hand erasures. */
+  applyFillPatch(finding: FillFinding): number {
+    const p = this.project, scan = this.pixelScan;
+    if (!p || !scan || finding.kind !== 'fill-gap' || !finding.runs?.length || !scan.findings.includes(finding) ||
+      p.approved[finding.drawing] || !p.approved[finding.reference] || !p.swatches.some((s) => s.id === finding.swatch)) return 0;
+    const d = p.drawings[finding.drawing]!;
+    const threshold = this.fillOpts.threshold, pixels: number[] = [];
+    for (const [start, length] of finding.runs) for (let i = start; i < start + length; i++) {
+      if (d.paint[i] === 0 && d.line.data[i * 4 + 3]! < threshold && paintOwner(d.paintOwners, i) !== HAND_PAINT) pixels.push(i);
+    }
+    if (!pixels.length) return 0;
+    const remaining = { ...scan, findings: scan.findings.filter((entry) => entry !== finding) };
+    this.paintPixels(finding.drawing, pixels, finding.swatch, `Fill highlighted ${swatchName(p, finding.swatch)} patch`, {
+      keepScan: true,
+      updateReview: (edited) => { this.pixelScan = this.fillOpts.threshold === threshold ? (edited ? remaining : scan) : null; },
+    });
+    return pixels.length;
   }
 
   /** Repeat forward once per drawing, and use approvals as checkpoints. */

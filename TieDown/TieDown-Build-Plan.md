@@ -318,6 +318,8 @@ Scan shot now uses an approved drawing to identify the expected colour in later 
 
 An ambiguous Repeat Fills flag can now be resolved in Compare by tapping an outlined area or choosing its numbered button. Undo restores both the paint and the flag. The two-pocket blink fixture kept the chosen fill after save, reopen, and another Repeat Fills pass. A simulated phone tap on the hand-crossing fixture kept the hand paint, brush correction, erasure, and holds.
 
+Check can fill an exact missing-paint patch from the approved swatch. On the full-size student blink it repaired all 144 planted pixels and left the separate leak flagged. Undo restored the gap and its flag, and Redo and save and reopen kept the repair. In the hand-crossing fixture, a simulated phone tap filled 128 pixels around a 16-pixel hand erasure and kept the glove paint.
+
 - Keep a few test shots with hand-checked mattes, including a head turn, blink, held drawing and hand crossing. Include one picture sequence and one video.
 - After each change, count errors caught, errors missed and false flags.
 - Compare each region with the last approved drawing to catch slow drift. Use the starting drawing as the baseline until a later drawing is approved.

@@ -497,9 +497,19 @@ async function reviewFillCoverage(app: App, finding: FillFinding, locate: Locate
       'The highlighted paint extends into an area that is open and unpainted on the approved drawing.'),
     h('div', { class: 'check-compare' }, figure(`Approved · Drawing ${finding.reference + 1}`, reference),
       figure(`Flagged · Drawing ${finding.drawing + 1}`, flagged)));
-  if (await ask(fillFindingTitle(app, finding), body,
-    [{ label: 'Back', value: false }, { label: 'Go to patch', value: true, primary: true }], false, 'check-dialog') &&
-    app.project === p && app.pixelScan?.findings.includes(finding)) locate(finding);
+  const canFill = finding.kind === 'fill-gap' && !!finding.runs?.length;
+  const action = await ask<'back' | 'locate' | 'fill'>(fillFindingTitle(app, finding), body, [
+    { label: 'Back', value: 'back' }, { label: 'Go to patch', value: 'locate', primary: !canFill },
+    ...(canFill ? [{ label: 'Fill highlighted patch', value: 'fill' as const, primary: true }] : []),
+  ], 'back', 'check-dialog');
+  if (action === 'back' || app.project !== p) return;
+  if (action === 'locate') {
+    if (app.pixelScan?.findings.includes(finding)) locate(finding);
+    return;
+  }
+  if (!app.applyFillPatch(finding)) { toast('This patch has changed. Scan the shot again.'); return; }
+  locate(finding);
+  toast('Filled the highlighted patch. Undo restores the paint and flag.');
 }
 
 function shadowCheck(app: App): Node[] {
