@@ -8,7 +8,7 @@ import { naturalCompare } from '../core/sequence';
 import { exportPngLayers, exportPngSequence, download } from '../io/exportpng';
 import { exportMp4 } from '../io/video';
 import { checkPreview, compareShadow, makeCanvas } from '../render/render';
-import type { App, Mode, PixelFinding } from './app';
+import type { App, FillFinding, Mode, PixelFinding } from './app';
 import { art, type ArtName } from './art';
 import { ask, busy } from './dialog';
 import { h, toast } from './dom';
@@ -391,13 +391,14 @@ function checkPanel(app: App, locatePixel: LocateFinding): Node[] {
         btn('Next flag', () => { if (!app.nextFlag()) toast('No flags left.'); }, 'next'),
         review ? btn('Compare', () => {
           app.stop();
-          const preview = (drawing: number, label: string) => h('figure', {},
-            h('figcaption', {}, `${label} · Drawing ${drawing + 1}`), checkPreview(p, drawing, review.swatch));
+          const preview = (drawing: number, label: string, showCandidates = false) => h('figure', {},
+            h('figcaption', {}, `${label} · Drawing ${drawing + 1}`), checkPreview(p, drawing, review.swatch, showCandidates ? review.candidates : undefined));
           const baseline = p.approved[review.reference] ? 'Last approved' : 'Reference';
           const body = h('div', {},
             h('p', {}, p.flags[di]!),
+            review.candidates?.length ? h('p', { class: 'muted small' }, 'Dashed outlines mark the possible areas on the flagged drawing.') : null,
             review.swatch !== undefined ? h('p', { class: 'muted small' }, `${swatchName(p, review.swatch)} is highlighted in amber where it has paint.`) : null,
-            h('div', { class: 'check-compare' }, preview(review.reference, baseline), preview(di, 'Flagged')));
+            h('div', { class: 'check-compare' }, preview(review.reference, baseline), preview(di, 'Flagged', true)));
           void ask('Compare fills', body, [{ label: 'Back to drawing', value: true, primary: true }], false, 'check-dialog');
         }, 'compare') : null)),
     ...shadowCheck(app),
@@ -422,13 +423,15 @@ function pixelCheck(app: App, locate: LocateFinding): HTMLElement {
   const active: PixelFinding[] = [], dismissed: PixelFinding[] = [];
   for (const finding of scan?.findings ?? []) (app.lightingDismissed(finding) ? dismissed : active).push(finding);
   const list = (findings: PixelFinding[]) => h('ol', { class: 'flags' }, ...findings.map((finding) => {
-    const here = finding.kind === 'paint' ? finding.drawing === app.di : finding.exposure === app.ei;
+    const coverage = finding.kind === 'fill-gap' || finding.kind === 'fill-leak';
+    const here = finding.kind === 'paint' || coverage ? finding.drawing === app.di : finding.exposure === app.ei;
     const label = 'signature' in finding ?
       `Possible ${finding.shadow ? 'shadow' : 'lighting'} ${finding.kind} on ${swatchName(app.project!, finding.part)}${finding.kind === 'jump' ? ` from frame ${finding.frame - 1}` : ''}` :
-      finding.kind === 'paint' ? `${finding.count} possible paint speck${finding.count === 1 ? '' : 's'}` :
+      coverage ? fillFindingTitle(app, finding) : finding.kind === 'paint' ? `${finding.count} possible paint speck${finding.count === 1 ? '' : 's'}` :
       `${finding.count} pixel${finding.count === 1 ? '' : 's'} with excess light coverage`;
     return h('li', {}, h('button', { type: 'button', class: `flag-row${here ? ' on' : ''}`, onclick: () => {
-      if ('signature' in finding) void reviewLighting(app, finding, locate);
+      if (coverage) void reviewFillCoverage(app, finding, locate);
+      else if ('signature' in finding) void reviewLighting(app, finding, locate);
       else locate(finding);
     } },
       icon('flag', 'mini'), h('b', {}, `Frame ${finding.frame}`), h('span', {}, label)));
@@ -440,8 +443,29 @@ function pixelCheck(app: App, locate: LocateFinding): HTMLElement {
     finally { progress.close(); }
   }, 'check'), scan ? h('p', { class: 'muted small', role: 'status' },
     `${scan.drawings} drawing${scan.drawings === 1 ? '' : 's'} scanned. ${active.length ? 'Select a result to inspect it.' : dismissed.length ? 'No open flags.' : 'No issues flagged.'}`) : null,
+  scan && !scan.fillReferences ? h('p', { class: 'muted small' }, 'Approve a painted reference drawing with closed fills to check later drawings for missed fills and leaks.') : null,
   active.length ? list(active) : null,
   dismissed.length ? fold(`Dismissed (${dismissed.length})`, list(dismissed)) : null);
+}
+
+function fillFindingTitle(app: App, finding: FillFinding): string {
+  const name = swatchName(app.project!, finding.swatch);
+  return finding.kind === 'fill-gap' ? `Possible missing ${name} fill` : `Possible ${name} leak into the background`;
+}
+
+async function reviewFillCoverage(app: App, finding: FillFinding, locate: LocateFinding): Promise<void> {
+  const p = app.project!;
+  app.stop();
+  const reference = checkPreview(p, finding.reference, finding.swatch), flagged = checkPreview(p, finding.drawing, undefined, [], finding);
+  const figure = (label: string, canvas: HTMLCanvasElement) => h('figure', {}, h('figcaption', {}, label), canvas);
+  const body = h('div', {},
+    h('p', {}, finding.kind === 'fill-gap' ? 'The highlighted patch is unpainted inside a region that matches the approved fill.' :
+      'The highlighted paint extends into an area that is open and unpainted on the approved drawing.'),
+    h('div', { class: 'check-compare' }, figure(`Approved · Drawing ${finding.reference + 1}`, reference),
+      figure(`Flagged · Drawing ${finding.drawing + 1}`, flagged)));
+  if (await ask(fillFindingTitle(app, finding), body,
+    [{ label: 'Back', value: false }, { label: 'Go to patch', value: true, primary: true }], false, 'check-dialog') &&
+    app.project === p && app.pixelScan?.findings.includes(finding)) locate(finding);
 }
 
 function shadowCheck(app: App): Node[] {

@@ -7,8 +7,8 @@ import { fillFrom, type FillMap } from './fill';
  * Repeat fills match each open area of the new drawing to last drawing's paint by overlap, not by
  * size: an area takes the colour that covered most of it before. That keeps colours on their own
  * part when parts move past the old click, fills every piece of a part that a line splits, and
- * refuses areas that join two parts through a gap. Areas with no overlap (a large move) fall back
- * to the closest open area of the same size.
+ * refuses areas that join two parts through a gap. Areas with no overlap use size and distance
+ * to find a match. If several matches are close, those areas are left for Check.
  */
 
 /** Regions examined per drawing. Each flood fill allocates image-sized buffers, so keep this bounded. */
@@ -21,17 +21,56 @@ const JOINED = 0.25, JOINED_AREA = 0.15;
 const SPILL = 1.6;
 /** Pieces smaller than this share of the part (or MIN pixels) are slivers and do not ask for review. */
 const PIECE_SHARE = 0.05, PIECE_MIN = 40;
+/** Minimum lead on a size-and-distance score before a fallback can pick one region. */
+const MATCH_MARGIN = 0.12;
 
 interface Spot { sx: number; sy: number; x0: number; y0: number; x1: number; y1: number }
 
 interface Region {
   pixels: Int32Array;
   count: number;
+  bounds: readonly [number, number, number, number];
   /** Pixels per colour from the previous drawing. */
   before: Map<number, number>;
   cx: number;
   cy: number;
   edge: boolean;
+}
+
+function contenders(regions: readonly Region[], score: (region: Region) => number): Region[] {
+  const ranked = regions.map((region) => ({ region, score: score(region) })).filter((match) => Number.isFinite(match.score));
+  ranked.sort((a, b) => a.score - b.score);
+  const best = ranked[0]?.score ?? Infinity;
+  return ranked.filter((match) => match.score - best < MATCH_MARGIN).map(({ region }) => region);
+}
+
+/** Count earlier painted pieces only for colours that might have split. A saved click is not a piece count. */
+function paintPieces(paint: Uint8Array, width: number, minimum: ReadonlyMap<number, number>): Map<number, number> {
+  const counts = new Map<number, number>();
+  if (!minimum.size) return counts;
+  const seen = new Uint8Array(paint.length), stack: number[] = [];
+  for (let start = 0; start < paint.length; start++) {
+    if (seen[start]) continue;
+    const swatch = paint[start]!, min = minimum.get(swatch);
+    if (min === undefined) continue;
+    const push = (i: number) => {
+      if (paint[i] !== swatch || seen[i]) return;
+      seen[i] = 1;
+      stack.push(i);
+    };
+    let count = 0;
+    push(start);
+    while (stack.length) {
+      const i = stack.pop()!, x = i % width;
+      count++;
+      if (x) push(i - 1);
+      if (x < width - 1) push(i + 1);
+      push(i - width);
+      push(i + width);
+    }
+    if (count >= min) counts.set(swatch, (counts.get(swatch) ?? 0) + 1);
+  }
+  return counts;
 }
 
 /** Find the open areas of `map`, starting from `points`, without repeating an area already found. */
@@ -69,7 +108,7 @@ function collect(map: FillMap, previous: Uint8Array, points: Iterable<number>, l
       const old = previous[i]!;
       if (old) before.set(old, (before.get(old) ?? 0) + 1);
     }
-    regions.push({ pixels, count: n, before, cx: sx / n, cy: sy / n,
+    regions.push({ pixels, count: n, bounds: [found.x0, found.y0, found.x1, found.y1], before, cx: sx / n, cy: sy / n,
       edge: found.x0 === 0 || found.y0 === 0 || found.x1 === w - 1 || found.y1 === h - 1 });
   }
 }
@@ -83,7 +122,7 @@ function* sample(n: number, step: number, keep: (i: number) => boolean) {
 export function repeatDrawing(
   d: Drawing, map: FillMap, previous: Uint8Array, seeds: readonly Seed[], name: (id: number) => string,
   stale: ReadonlySet<number> = new Set(),
-): { paint: Uint8Array; owners: Uint8Array; seeds: Seed[]; issue: FillIssue | null } {
+): { paint: Uint8Array; owners: Uint8Array; seeds: Seed[]; issue: FillIssue | null; covered: ReadonlySet<number> } {
   const { w, h } = map, N = w * h;
   const paint = d.paint.slice();
   const owners = d.paintOwners?.slice() ?? paintOwners(paint.length);
@@ -125,6 +164,19 @@ export function repeatDrawing(
   const issues: { rank: number; issue: FillIssue; soft?: true }[] = [];
   const report = (rank: number, swatch: number, reason: string, soft = false) =>
     issues.push({ rank, issue: { swatch, reason }, ...(soft ? { soft: true as const } : {}) });
+  const discardSoft = (swatch: number) => {
+    const index = issues.findIndex(({ issue, soft }) => soft && issue.swatch === swatch);
+    if (index >= 0) issues.splice(index, 1);
+  };
+  const deferMatch = (swatch: number, matches: Region[]) => {
+    for (const region of matches) {
+      blocked.add(region);
+      owner.delete(region);
+    }
+    discardSoft(swatch);
+    issues.push({ rank: 1, issue: { swatch, reason: `${name(swatch)} could fit in more than one area. Check where the colour should go`,
+      candidates: matches.slice(0, 4).map((r) => r.bounds) } });
+  };
   for (const r of regions) {
     let swatch = 0, most = 0;
     for (const [s, n] of r.before) if (active.has(s) && n > most) { swatch = s; most = n; }
@@ -185,24 +237,22 @@ export function repeatDrawing(
     for (let y = Math.max(0, Math.round(ty - reach)); y <= Math.min(h - 1, ty + reach); y += step)
       for (let x = Math.max(0, Math.round(tx - reach)); x <= Math.min(w - 1, tx + reach); x += step) points.push(y * w + x);
     collect(map, previous, points, labels, regions);
-    let pick: Region | null = null, score = Infinity;
-    for (const r of regions) {
-      if (blocked.has(r) || claimed.has(r)) continue;
+    const matches = contenders(regions, (r) => {
+      if (blocked.has(r) || claimed.has(r)) return Infinity;
       const taken = owner.get(r);
       // Reclaim an area another part took by plain overlap only when it is a small piece of that part.
-      if (taken !== undefined && taken !== seed.swatch && r.count > 0.5 * (area.get(taken) ?? 0)) continue;
+      if (taken !== undefined && taken !== seed.swatch && r.count > 0.5 * (area.get(taken) ?? 0)) return Infinity;
       const off = Math.hypot(r.cx - tx, r.cy - ty);
       const sized = Math.abs(r.count - size) / size;
-      if (off > reach || sized > 0.35) continue;
-      const sc = sized + off / reach;
-      if (sc < score) { pick = r; score = sc; }
-    }
+      return off > reach || sized > 0.35 ? Infinity : sized + off / reach;
+    });
+    const [pick] = matches;
     if (!pick) continue;
+    if (matches.length > 1) { deferMatch(seed.swatch, matches); continue; }
     owner.set(pick, seed.swatch);
     claimed.add(pick);
     matched.add(seed.swatch);
-    const spilled = issues.findIndex(({ issue, soft }) => soft && issue.swatch === seed.swatch);
-    if (spilled >= 0) issues.splice(spilled, 1);
+    discardSoft(seed.swatch);
   }
 
   // A colour with no matching area moved too far to overlap: take the nearest open area of its size.
@@ -210,47 +260,58 @@ export function repeatDrawing(
     if (matched.has(seed.swatch) || issues.some(({ issue, soft }) => issue.swatch === seed.swatch && !soft)) continue;
     collect(map, previous, sample(N, Math.max(2, Math.floor(Math.sqrt(N / 2500))), () => true), labels, regions);
     const part = area.get(seed.swatch) ?? seed.area;
-    let best: Region | null = null, score = Infinity;
-    for (const r of regions) {
-      if (owner.has(r) || blocked.has(r) || (r.edge && r.count > SPILL * part)) continue;
+    const matches = contenders(regions, (r) => {
+      if (owner.has(r) || blocked.has(r) || (r.edge && r.count > SPILL * part)) return Infinity;
       const size = Math.abs(r.count - part) / Math.max(1, part);
-      if (size > 0.5) continue;
-      const s = size + Math.hypot(r.cx - seed.x, r.cy - seed.y) / Math.max(w, h);
-      if (s < score) { best = r; score = s; }
-    }
-    const spilled = issues.findIndex(({ issue, soft }) => soft && issue.swatch === seed.swatch);
+      return size > 0.5 ? Infinity : size + Math.hypot(r.cx - seed.x, r.cy - seed.y) / Math.max(w, h);
+    });
+    if (matches.length > 1) { deferMatch(seed.swatch, matches); continue; }
+    const [best] = matches;
     if (best) {
       owner.set(best, seed.swatch);
       matched.add(seed.swatch);
-      if (spilled >= 0) issues.splice(spilled, 1);
+      discardSoft(seed.swatch);
       report(2, seed.swatch, `${name(seed.swatch)} moved a long way. Check that it landed on the right part`);
-    } else if (spilled < 0) report(1, seed.swatch, `No paint found for ${name(seed.swatch)} on this drawing`);
+    } else if (!issues.some(({ issue, soft }) => soft && issue.swatch === seed.swatch)) {
+      report(1, seed.swatch, `No paint found for ${name(seed.swatch)} on this drawing`);
+    }
   }
 
   // Paint the matched areas, keeping hand strokes and existing paint, and place one seed in each.
-  const next: Seed[] = [], pieces = new Map<number, number>();
+  const next: Seed[] = [], pieces = new Map<number, number>(), covered = new Set<number>(), uncertain = new Set<number>();
   for (const [r, swatch] of owner) {
     const id = regions.indexOf(r);
     const kept = seeds.find((s) => s.swatch === swatch && labels[Math.round(s.y) * w + Math.round(s.x)] === id);
     const tx = kept?.x ?? r.cx, ty = kept?.y ?? r.cy;
-    let placed: Seed | undefined, nearest = Infinity;
+    let placed: Seed | undefined, nearest = Infinity, painted = 0;
     for (const i of r.pixels) {
       if (paint[i] === 0 && paintOwner(owners, i) !== HAND_PAINT) {
         paint[i] = swatch;
         setPaintOwner(owners, i, REPEATED_PAINT);
       }
       if (paint[i] !== swatch) continue;
+      painted++;
       const x = i % w, y = (i - x) / w, distance = (x - tx) ** 2 + (y - ty) ** 2;
       if (distance < nearest) { nearest = distance; placed = { x, y, swatch, area: r.count, repeated: true }; }
     }
     if (placed) next.push(placed);
+    if (!r.edge && painted >= r.count * 0.98 && (r.before.get(swatch) ?? 0) >= r.count * 0.75) covered.add(swatch);
+    else uncertain.add(swatch);
     if (r.count >= Math.max(PIECE_MIN, PIECE_SHARE * (area.get(swatch) ?? r.count))) pieces.set(swatch, (pieces.get(swatch) ?? 0) + 1);
   }
+  const possibleSplits = new Map<number, number>();
+  for (const [swatch, count] of pieces) {
+    if (count > (clicks.get(swatch) ?? 1)) possibleSplits.set(swatch, Math.max(PIECE_MIN, PIECE_SHARE * (area.get(swatch) ?? 0)));
+  }
+  const earlier = paintPieces(previous, w, possibleSplits);
   for (const swatch of active) {
     if (!next.some((s) => s.swatch === swatch) && matched.has(swatch)) report(1, swatch, `No open area for the ${name(swatch)} fill`);
-    const n = pieces.get(swatch) ?? 0;
-    if (n > (clicks.get(swatch) ?? 1)) report(2, swatch, `${name(swatch)} is now in ${n} pieces. Check that each piece should be ${name(swatch)}`);
+    const count = pieces.get(swatch) ?? 0;
+    if (count > Math.max(clicks.get(swatch) ?? 1, earlier.get(swatch) ?? 0)) {
+      report(2, swatch, `${name(swatch)} is now in ${count} pieces. Check that each piece should be ${name(swatch)}`);
+    }
   }
+  for (const swatch of covered) if (uncertain.has(swatch) || next.filter((seed) => seed.swatch === swatch).length < (clicks.get(swatch) ?? 1)) covered.delete(swatch);
   issues.sort((a, b) => a.rank - b.rank);
-  return { paint, owners, seeds: next, issue: issues[0]?.issue ?? null };
+  return { paint, owners, seeds: next, issue: issues[0]?.issue ?? null, covered };
 }

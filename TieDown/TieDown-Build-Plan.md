@@ -310,6 +310,12 @@ Use what slows students down in the pilot to order the work on per-swatch shadow
 
 The browser hand-crossing fixture passed in Check. Compare highlighted the face beside the approved drawing. After a brush fix, an erasure, and a save and reopen, repeating again kept both corrections. A separate test caught gradual drift against the last approval. Repeat protects existing paint in older projects, but older saves did not record deliberate erasures.
 
+Repeat now leaves close matches unfilled when size and distance give it several plausible regions. Check names the swatch and Compare outlines the possible areas. The blink fixture with two nearby pockets and the large move fixture with two equal destinations both used to paint one pocket arbitrarily. Both now ask for a decision. The gap, hand crossing, and single moving eye fixtures still behave as expected.
+
+On a half-size comparison against four swatches in the student blink, counting the painted pieces removed two false split flags, one entering and one leaving the blink. Both runs produced the same paint. About 1–2% of the reference paint was still missing at each transition.
+
+Scan shot now uses an approved drawing to identify the expected colour in later closed regions. Check highlights missing paint or paint that leaks into the open background and can zoom to the patch. On the full-size 29-frame student blink, the normal blink and return produced zero fill-coverage flags. The scan located both planted 12 × 12-pixel defects. The hand-crossing fixture passed with the face and hand colours in their intended areas.
+
 - Keep a few test shots with hand-checked mattes, including a head turn, blink, held drawing and hand crossing. Include one picture sequence and one video.
 - After each change, count errors caught, errors missed and false flags.
 - Compare each region with the last approved drawing to catch slow drift. Use the starting drawing as the baseline until a later drawing is approved.

@@ -191,6 +191,8 @@ export interface Seed { x: number; y: number; swatch: number; area: number; repe
 export interface FillReview {
   swatch: number;
   reference: number;
+  /** Candidate bounds on the flagged drawing, with inclusive right and bottom edges. */
+  candidates?: readonly (readonly [number, number, number, number])[];
 }
 
 export interface ShadowSuggestion {

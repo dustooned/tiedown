@@ -1,3 +1,5 @@
+import type { FillReview } from './project';
+
 /**
  * Check: is a carried fill believable? A part that suddenly grows or shrinks a lot usually means
  * the fill leaked through a gap or landed in the wrong place (a hand crossing the face).
@@ -34,7 +36,7 @@ export function areas(paint: Uint8Array): Map<number, number> {
   return m;
 }
 
-export interface FillIssue { swatch: number; reason: string }
+export type FillIssue = Pick<FillReview, 'swatch' | 'candidates'> & { reason: string };
 
 /** Compare paint with a trusted drawing's part sizes, retaining the flagged part for review. */
 export function comparePartAreas(

@@ -429,7 +429,7 @@ export class Workspace {
     this.app.stop();
     this.app.setFrame(finding.frame);
     this.app.view.partView = false;
-    if (finding.kind !== 'paint') this.app.view.unlit = false;
+    if (finding.kind === 'light' || 'signature' in finding) this.app.view.unlit = false;
     const stage = this.stage.getBoundingClientRect();
     this.zoom = Math.min(Math.max(3, this.zoom), .8 * Math.min(stage.width / spot.width, stage.height / spot.height));
     this.ox = stage.width / 2 - (spot.x + spot.width / 2) * this.zoom;
@@ -632,7 +632,8 @@ export class Workspace {
     ctx.save();
     for (const finding of app.pixelScan?.findings ?? []) {
       if (app.lightingDismissed(finding)) continue;
-      if (finding.kind === 'paint' ? finding.drawing !== app.di : finding.exposure !== app.ei || app.view.unlit) continue;
+      const lighting = finding.kind === 'light' || 'signature' in finding;
+      if (lighting ? finding.exposure !== app.ei || app.view.unlit : finding.drawing !== app.di) continue;
       for (const spot of finding.spots) {
         const w = spot.width + 16 / zoom, h = spot.height + 16 / zoom;
         const x = spot.x - 8 / zoom, y = spot.y - 8 / zoom;

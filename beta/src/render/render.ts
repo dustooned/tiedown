@@ -4,10 +4,11 @@
  */
 import {
   gradientAngle, lightOpacity, lineStyleOf, ORIGINAL_PAINT, resolvedLightShape, supportsDirectionalEdge,
-  type DirectionalEdge, type Drawing, type Gradient, type Light, type Project, type ShadowSuggestion, type Shape,
+  type DirectionalEdge, type Drawing, type FillReview, type Gradient, type Light, type Project, type ShadowSuggestion, type Shape,
 } from '../core/project';
 import { fadeOutline, pathBounds, pointFeatherOutline, posedLightPath, shiftDuringHold, traceLightPath, type LightPath } from '../core/lightpath';
 import { matteDistances } from '../core/matte';
+import type { FillCoverage } from '../core/fill-coverage';
 import { hexRgb, paintAlpha } from '../core/paint';
 import type { PixelSpot } from '../core/pixel-check';
 import { connectedPart, shadowSuggestionApplies, trackedLight } from '../core/shadow-transfer';
@@ -212,7 +213,7 @@ export function partMask(p: Project, di: number, part: number, usePaintOpacity =
 }
 
 /** A review thumbnail with a tint over the flagged part and the student's ink above it. */
-export function checkPreview(p: Project, di: number, swatch?: number): HTMLCanvasElement {
+export function checkPreview(p: Project, di: number, swatch?: number, candidates: FillReview['candidates'] = [], patch?: FillCoverage): HTMLCanvasElement {
   const max = Math.min(1, 500 / Math.max(p.width, p.height));
   const c = makeCanvas(Math.max(1, Math.round(p.width * max)), Math.max(1, Math.round(p.height * max)));
   const g = c.getContext('2d')!;
@@ -227,7 +228,31 @@ export function checkPreview(p: Project, di: number, swatch?: number): HTMLCanva
     g.drawImage(highlight, 0, 0);
     g.globalAlpha = 1;
   }
+  if (patch?.runs) {
+    g.save();
+    g.scale(c.width / p.width, c.height / p.height);
+    g.beginPath();
+    for (const [i, length] of patch.runs) g.rect(i % p.width, Math.floor(i / p.width), length, 1);
+    g.fillStyle = 'rgba(255, 120, 56, .85)';
+    g.fill();
+    g.restore();
+  }
   g.drawImage(inkLayer(p, di), 0, 0, c.width, c.height);
+  if (patch && !patch.runs) {
+    g.save();
+    g.strokeStyle = '#ff7838';
+    g.lineWidth = 2;
+    for (const { x, y, width, height } of patch.spots) {
+      g.strokeRect(x * c.width / p.width, y * c.height / p.height, width * c.width / p.width, height * c.height / p.height);
+    }
+    g.restore();
+  }
+  for (const [left, top, right, bottom] of candidates) {
+    const x = left * c.width / p.width, y = top * c.height / p.height;
+    const w = (right - left + 1) * c.width / p.width, h = (bottom - top + 1) * c.height / p.height;
+    g.strokeStyle = '#30271c'; g.lineWidth = 4; g.setLineDash([]); g.strokeRect(x, y, w, h);
+    g.strokeStyle = '#ffbc5f'; g.lineWidth = 2; g.setLineDash([4, 3]); g.strokeRect(x, y, w, h);
+  }
   return c;
 }
 

@@ -65,6 +65,17 @@ describe('Repeat fill matching', () => {
     expect(p.flags[1]).toMatch(/Skin is now in 2 pieces/);
   });
 
+  it('uses the earlier paint to recognize multiple pieces even if only one has a saved click', () => {
+    const boxes: Box[] = [[12, 20, 40, 66], [46, 20, 74, 66], [80, 20, 108, 66]];
+    const { app, p, fill } = shot([{ boxes }, { boxes }, { boxes: [...boxes, [93, 20, 93, 66]] }]);
+    for (const x of [26, 60, 94]) fill(x, 40, 1);
+    p.seeds[0] = p.seeds[0]!.slice(0, 1);
+    app.carryFills();
+    for (const x of [26, 60, 94]) expect(p.drawings[1]!.paint[cell(x, 40)]).toBe(1);
+    expect(p.flags[1]).toBeUndefined();
+    expect(p.flags[2]).toMatch(/Skin is now in 4 pieces/);
+  });
+
   it('does not pour a colour through a gap into the neighbouring part', () => {
     // A hole in the shared wall joins Skin and Hair into one open area on the next drawing.
     const { app, p, fill } = shot([
@@ -104,6 +115,52 @@ describe('Repeat fill matching', () => {
     expect(next[cell(49, 37)]).toBe(4);
     expect(next[cell(40, 50)]).toBe(1);
     expect(p.flags[1]).toBeUndefined();
+  });
+
+  it('accepts a shrinking eye when repeat fills its current ink outline', () => {
+    const face: Box = [20, 20, 86, 66];
+    const { app, p, fill } = shot([
+      { boxes: [face, [45, 32, 65, 47]] },
+      { boxes: [face, [45, 37, 65, 42]] },
+    ]);
+    fill(25, 50, 1);
+    fill(53, 39, 4);
+    app.approve(0);
+    expect(app.carryFills()).toEqual({ processed: 1, flagged: 0 });
+    expect(p.drawings[1]!.paint[cell(53, 39)]).toBe(4);
+    expect(p.drawings[1]!.paint[cell(53, 34)]).toBe(1);
+  });
+
+  it('leaves two equally plausible pockets unfilled when the old eye closes', () => {
+    const face: Box = [20, 20, 86, 66], eye: Box = [50, 34, 56, 40];
+    const { app, p, fill } = shot([
+      { boxes: [face, eye] },
+      { boxes: [face, [41, 34, 47, 40], [59, 34, 65, 40]] },
+      { boxes: [face, eye] },
+    ]);
+    fill(25, 50, 1);
+    fill(53, 37, 4);
+    app.approve(0);
+    app.carryFills();
+    expect(p.drawings[1]!.paint[cell(44, 37)]).toBe(0);
+    expect(p.drawings[1]!.paint[cell(62, 37)]).toBe(0);
+    expect(p.drawings[1]!.paint[cell(25, 50)]).toBe(1);
+    expect(app.reviewFor(1)).toEqual({ swatch: 4, reference: 0, candidates: [[42, 35, 46, 39], [60, 35, 64, 39]] });
+    expect(p.flags[1]).toMatch(/more than one area/i);
+    expect(p.drawings[2]!.paint[cell(53, 37)]).toBe(4);
+    expect(p.flags[2]).toBeUndefined();
+  });
+
+  it('withholds a long-distance match when two regions are just as plausible', () => {
+    const { app, p, fill } = shot([
+      { boxes: [[54, 34, 66, 55]] },
+      { boxes: [[2, 34, 14, 55], [106, 34, 118, 55]] },
+    ]);
+    fill(60, 44, 3);
+    app.carryFills();
+    expect(p.drawings[1]!.paint[cell(8, 44)]).toBe(0);
+    expect(p.drawings[1]!.paint[cell(112, 44)]).toBe(0);
+    expect(p.flags[1]).toMatch(/more than one area/i);
   });
 
   it('removes an accidental background fill from later drawings after it is erased', () => {

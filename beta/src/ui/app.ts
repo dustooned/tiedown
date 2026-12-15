@@ -4,6 +4,7 @@
  */
 import { areas, comparePartAreas } from '../core/check';
 import { detectDevice, type DeviceInfo } from '../core/device';
+import { fillCoverage, fillReference, type FillCoverage, type FillReference } from '../core/fill-coverage';
 import { HAND_PAINT, paintOwner, paintOwners, setPaintOwner } from '../core/fill-ownership';
 import { History } from '../core/history';
 import { lightingChanges, sampleLighting, type LightChange } from '../core/light-check';
@@ -40,7 +41,8 @@ interface FindingLocation {
   frame: number;
 }
 export type LightingFinding = PixelReport & FindingLocation & LightChange & { shadow: boolean };
-export type PixelFinding = (PixelReport & FindingLocation & { kind: 'paint' | 'light' }) | LightingFinding;
+export type FillFinding = FillCoverage & FindingLocation & { reference: number };
+export type PixelFinding = (PixelReport & FindingLocation & { kind: 'paint' | 'light' }) | LightingFinding | FillFinding;
 
 type Listener = (what: 'all' | 'frame' | 'canvas' | 'panel' | 'timeline') => void;
 interface RepeatState {
@@ -82,7 +84,7 @@ export class App {
   playing = false;
   dirty = false;
   revision = 0;
-  pixelScan: { drawings: number; findings: PixelFinding[]; tracking: { shape: Shape; exposure: number; frame: number }[] } | null = null;
+  pixelScan: { drawings: number; fillReferences: number; findings: PixelFinding[]; tracking: { shape: Shape; exposure: number; frame: number }[] } | null = null;
   readonly history = new History();
   readonly device: DeviceInfo = detectDevice(navigator as Navigator & { deviceMemory?: number });
   private listeners: Listener[] = [];
@@ -192,7 +194,12 @@ export class App {
   }
   setFillInside(on: boolean): void { this.fillInside = on; this.emit('panel'); }
 
-  setFillOptions(o: Partial<FillOptions>): void { this.fillOpts = { ...this.fillOpts, ...o }; this.maps.clear(); }
+  setFillOptions(o: Partial<FillOptions>): void {
+    const next = { ...this.fillOpts, ...o };
+    if (next.threshold !== this.fillOpts.threshold) this.pixelScan = null;
+    this.fillOpts = next;
+    this.maps.clear();
+  }
 
   /** Mark a deliberate edit, even when an eraser clears an area that is already empty. */
   private paintPixels(di: number, idx: number[] | Int32Array, value: number, label: string, seed?: Seed): void {
@@ -413,7 +420,7 @@ export class App {
     return null;
   }
 
-  reviewFor(di = this.di): { reference: number; swatch?: number } | null {
+  reviewFor(di = this.di): (Omit<FillReview, 'swatch'> & { swatch?: number }) | null {
     const p = this.project!;
     if (!p.flags[di]) return null;
     const stored = p.fillReview?.[di];
@@ -447,6 +454,8 @@ export class App {
     };
     let reference = this.approvedBefore(this.ei + 1) ?? from;
     let baseline = referenceAreas(reference);
+    const areaTotal = (values: ReadonlyMap<number, number>) => [...values.values()].reduce((sum, n) => sum + n, 0);
+    let referencePaint = areaTotal(baseline);
     let previous = p.drawings[from]!.paint;
     let processed = 0, flagged = 0;
     const changes: { di: number; before: RepeatState; after: RepeatState }[] = [];
@@ -456,6 +465,7 @@ export class App {
       if (p.approved[di]) {
         reference = di;
         baseline = referenceAreas(di);
+        referencePaint = areaTotal(baseline);
         previous = d.paint;
         const trustedSeeds = this.activeFillSeeds(di).filter((s) => tracked.has(s.swatch));
         // Adopt the nearest approved seed for each matching part. Keep other seeds in play.
@@ -476,18 +486,24 @@ export class App {
       processed++;
       const before = { paint: d.paint, owners: d.paintOwners, seeds: p.seeds[di], flag: p.flags[di], review: p.fillReview?.[di] };
       const guess = repeatDrawing(d, this.mapFor(di), previous, seeds, (id) => swatchName(p, id), stale);
-      const issue = guess.issue ?? comparePartAreas(baseline, areas(guess.paint), (id) => tracked.has(id) ? swatchName(p, id) : null);
+      const filled = areas(guess.paint);
+      const issue = guess.issue ?? comparePartAreas(baseline, filled, (id) => {
+        if (!tracked.has(id)) return null;
+        const beforeArea = baseline.get(id) ?? 0, afterArea = filled.get(id) ?? 0;
+        // A small detail such as an eyelid can shrink while the same colour still fills the current ink.
+        if (beforeArea <= referencePaint * 0.12 && afterArea < beforeArea && guess.covered.has(id)) return null;
+        return swatchName(p, id);
+      });
       const manual = (before.seeds ?? []).filter((s) => !s.repeated);
       const repeated = guess.seeds.filter((s) => !manual.some((m) => m.swatch === s.swatch && Math.hypot(m.x - s.x, m.y - s.y) < 4));
       const after: RepeatState = {
         paint: guess.paint, owners: guess.owners.some(Boolean) ? guess.owners : undefined, seeds: [...manual, ...repeated],
-        flag: issue?.reason, review: issue ? { swatch: issue.swatch, reference } : undefined,
+        flag: issue?.reason, review: issue ? { swatch: issue.swatch, reference, ...(issue.candidates ? { candidates: issue.candidates } : {}) } : undefined,
       };
       const sameOwners = !before.owners || !after.owners
         ? before.owners === after.owners
         : samePixels(before.owners, after.owners);
-      if (before.flag !== after.flag || before.review?.swatch !== after.review?.swatch ||
-          before.review?.reference !== after.review?.reference || !sameOwners || !samePixels(before.paint, after.paint) ||
+      if (before.flag !== after.flag || JSON.stringify(before.review) !== JSON.stringify(after.review) || !sameOwners || !samePixels(before.paint, after.paint) ||
           JSON.stringify(before.seeds ?? []) !== JSON.stringify(after.seeds)) changes.push({ di, before, after });
       if (issue) flagged++;
       else {
@@ -557,7 +573,7 @@ export class App {
     const p = this.project;
     if (!p) return;
     this.stop();
-    const revision = this.revision, starts = exposureStarts(p);
+    const revision = this.revision, starts = exposureStarts(p), threshold = this.fillOpts.threshold;
     const findings: PixelFinding[] = [], seen = new Set<number>();
     const lights = p.lights.filter((light) => light.on && lightOpacity(p, light) > 0);
     const shapes = p.shapes.filter((shape) => !shape.remove && shape.strength > 0 && lights.some((light) => light.id === shape.light && !light.covers));
@@ -568,14 +584,20 @@ export class App {
       makeCanvas(p.width, p.height).getContext('2d', { willReadFrequently: true }) : null;
     const samples: ReturnType<typeof sampleLighting>[] = [];
     const ends: ReturnType<typeof sampleLighting>[] = [];
-    let paint: ImageData | undefined;
+    let paint: ImageData | undefined, reference: FillReference | undefined;
+    let referenceDrawing = -1, fillReferences = 0;
     let last = -1, slice = 0;
     for (const [exposure, { drawing }] of p.exposures.entries()) {
       if (performance.now() >= slice) {
         progress(exposure, p.exposures.length);
         await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
-        if (this.project !== p || this.revision !== revision || this.mode !== 'check') return;
+        if (this.project !== p || this.revision !== revision || this.mode !== 'check' || this.fillOpts.threshold !== threshold) return;
         slice = performance.now() + 24;
+      }
+      if (p.approved[drawing] && drawing !== referenceDrawing) {
+        referenceDrawing = drawing;
+        reference = p.drawings[drawing]!.paint.some(Boolean) ? fillReference(p.drawings[drawing]!, p.width, threshold) : undefined;
+        if (reference?.foreground.size) fillReferences++;
       }
       if (!lit && seen.has(drawing)) continue;
       const line = p.drawings[drawing]!.line.data, frame = starts[exposure]!;
@@ -591,6 +613,11 @@ export class App {
         seen.add(drawing);
         const report = paintSpecks(paint, line);
         if (report.count) findings.push({ ...report, kind: 'paint', drawing, exposure, frame });
+        if (reference && !p.approved[drawing]) {
+          for (const issue of fillCoverage(p.drawings[drawing]!, p.width, threshold, reference)) {
+            findings.push({ ...issue, reference: referenceDrawing, drawing, exposure, frame });
+          }
+        }
       }
       if (lit) {
         composeFrame(p, exposure, { color: true, line: true, lights: true }, lit.canvas);
@@ -614,7 +641,7 @@ export class App {
         frame: starts[exposure]!, count: 1, spots: [spot] });
     }
     findings.sort((a, b) => a.frame - b.frame);
-    this.pixelScan = { drawings: seen.size, findings, tracking };
+    this.pixelScan = { drawings: seen.size, fillReferences, findings, tracking };
     this.emit('panel');
   }
 
