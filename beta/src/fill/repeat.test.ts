@@ -8,6 +8,12 @@ const cell = (x: number, y: number) => y * width + x;
 
 function shot(widths: number[], crossing = -1) {
   const p = newProject('Repeat fills test', width, height);
+  p.swatches = [
+    { id: 1, name: 'Skin', color: '#f5c4b3', grad: null },
+    { id: 2, name: 'Hair', color: '#fac775', grad: null },
+    { id: 3, name: 'Coat', color: '#534ab7', grad: null },
+    { id: 4, name: 'Eyes', color: '#ffffff', grad: null },
+  ];
   p.drawings = widths.map((face, di) => {
     const data = new Uint8ClampedArray(width * height * 4);
     const ink = (x: number, y: number) => { data[cell(x, y) * 4 + 3] = 255; };
@@ -70,7 +76,7 @@ describe('Repeat Fills', () => {
     app.approve(0);
     expect(app.carryFills()).toEqual({ processed: 2, flagged: 1 });
     expect(p.fillReview?.[1]).toEqual({ swatch: 1, reference: 0 });
-    expect(p.flags[1]).toMatch(/Fill coverage for Skin is \d+% lower/);
+    expect(p.flags[1]).toMatch(/Skin is now in 2 pieces/);
     expect(p.flags[2]).toBeUndefined();
     expect(p.drawings[2]!.paint[cell(73, 40)]).toBe(1);
   });

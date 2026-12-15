@@ -99,6 +99,7 @@ export function refreshTwoDopeProject(old: Project, source: Project) {
   p.lights = structuredClone(old.lights);
   p.shadowSettings = structuredClone(old.shadowSettings);
   p.inkColors = structuredClone(old.inkColors);
+  p.lineStyle = structuredClone(old.lineStyle);
   p.reference = old.reference;
   if (old.scene?.still) p.scene = { ...p.scene, still: old.scene.still };
   p.nextShape = old.nextShape;

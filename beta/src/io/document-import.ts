@@ -1,4 +1,4 @@
-import { newProject, totalFrames, type Project } from '../core/project';
+import { defaultSwatch, newProject, totalFrames, type Project } from '../core/project';
 import { samePixels } from '../core/sequence';
 import { decode, fit, imagePng, isOpaque, removeWhite } from './images';
 import { mapSourcePaint } from './source-paint';
@@ -135,6 +135,7 @@ export async function openDocument(file: File, maxSide: number, progress: (done:
     const image = layers.color, d = p.drawings[0]!;
     const png = await imagePng(image);
     d.sourceFill = { image, png }; d.paint = mapSourcePaint(p, image, new Map());
+    if (!p.swatches.length) p.swatches.push(defaultSwatch());
     p.source.note = 'Named ink and colour layers were imported as separate drawing planes.';
   } else p.source.note = 'Opened as a raster drawing.';
   return p;
