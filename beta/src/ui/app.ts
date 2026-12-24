@@ -4,7 +4,8 @@
  */
 import { areas, comparePartAreas } from '../core/check';
 import { detectDevice, type DeviceInfo } from '../core/device';
-import { HAND_PAINT, paintOwner, paintOwners, setPaintOwner } from '../core/fill-ownership';
+import { fillCoverage, fillReference, type FillCoverage, type FillReference } from '../core/fill-coverage';
+import { HAND_PAINT, paintOwner, paintOwners, REPEATED_PAINT, setPaintOwner } from '../core/fill-ownership';
 import { History } from '../core/history';
 import { lightingChanges, sampleLighting, type LightChange } from '../core/light-check';
 import { outlinePoints, shiftDuringHold, type Point } from '../core/lightpath';
@@ -13,11 +14,12 @@ import { automaticShadowTone, hexRgb, pixelRgb } from '../core/paint';
 import { lightingSpill, paintSpecks, type PixelReport } from '../core/pixel-check';
 import { samePixels } from '../core/sequence';
 import {
-  circlePoints, exposureAt, exposureStarts, holdProgress, holdsLocked, lightOpacity, movesInHold, nextSwatchId, ORIGINAL_PAINT, setKey, squarePoints, swatchName, totalFrames,
-  type DirectionalEdge, type FillReview, type Gradient, type Key, type LightId, type LightTexture, type PaintLook, type Project, type ReferenceImage, type Seed, type ShadowSettings, type ShadowSuggestion, type Shape, type Swatch,
+  circlePoints, exposureAt, exposureStarts, fillCandidateBounds, holdProgress, holdsLocked, lightOpacity, lineStyleOf, movesInHold, nextSwatchId, ORIGINAL_PAINT, setKey, squarePoints, swatchName, totalFrames,
+  type DirectionalEdge, type Drawing, type FillCandidate, type FillReview, type Gradient, type Key, type LightId, type LightTexture, type LineStyle, type PaintLook, type Project, type ReferenceImage, type Seed, type ShadowSettings, type ShadowSuggestion, type Shape, type Swatch,
 } from '../core/project';
 import { canCarryShadow, proposedLightPath, shadowSuggestionApplies, trackedLight, trackedPose, warpShadows } from '../core/shadow-transfer';
-import { DEFAULT_FILL, fillFrom, polygonMask, prepareFill, type FillMap, type FillOptions } from '../fill/fill';
+import { despeckle } from '../io/images';
+import { DEFAULT_FILL, fillFrom, isBackground, polygonMask, prepareFill, type FillMap, type FillOptions } from '../fill/fill';
 import { repeatDrawing } from '../fill/repeat';
 import { clearCache, colorLayer, composeFrame, makeCanvas } from '../render/render';
 
@@ -40,7 +42,8 @@ interface FindingLocation {
   frame: number;
 }
 export type LightingFinding = PixelReport & FindingLocation & LightChange & { shadow: boolean };
-export type PixelFinding = (PixelReport & FindingLocation & { kind: 'paint' | 'light' }) | LightingFinding;
+export type FillFinding = FillCoverage & FindingLocation & { reference: number };
+export type PixelFinding = (PixelReport & FindingLocation & { kind: 'paint' | 'light' }) | LightingFinding | FillFinding;
 
 type Listener = (what: 'all' | 'frame' | 'canvas' | 'panel' | 'timeline') => void;
 interface RepeatState {
@@ -49,6 +52,12 @@ interface RepeatState {
   seeds?: Seed[];
   flag?: string;
   review?: FillReview;
+}
+
+interface PaintEdit {
+  seed?: Seed;
+  updateReview?: (edited: boolean) => void;
+  keepScan?: true;
 }
 
 function replaceEntry<T>(record: Record<number, T>, i: number, value: T | undefined): void {
@@ -68,8 +77,13 @@ export class App {
   shape: number | null = null;
   newRemove = false;
   lassoErase = false;
+  eraseWholeArea = false;
   brushSize = 12;
   fillOpts: FillOptions = { ...DEFAULT_FILL };
+  /** Refuse fills that would colour the open space around the drawing. */
+  fillInside = true;
+  /** Why the last fill was refused, for the message shown to the user. */
+  fillRefused: string | null = null;
   view: View = { onion: false, grey: false, partView: false, unlit: false, scene: false };
   sceneContextOn = false;
   exportChoice = { line: true, color: true, lights: {} as Record<string, boolean>, combined: true };
@@ -77,7 +91,7 @@ export class App {
   playing = false;
   dirty = false;
   revision = 0;
-  pixelScan: { drawings: number; findings: PixelFinding[]; tracking: { shape: Shape; exposure: number; frame: number }[] } | null = null;
+  pixelScan: { drawings: number; fillReferences: number; findings: PixelFinding[]; tracking: { shape: Shape; exposure: number; frame: number }[] } | null = null;
   readonly history = new History();
   readonly device: DeviceInfo = detectDevice(navigator as Navigator & { deviceMemory?: number });
   private listeners: Listener[] = [];
@@ -90,13 +104,17 @@ export class App {
   load(p: Project): void {
     this.stop();
     this.project = p;
+    // Shots imported before the speck cleaner existed still carry paper grain and video noise.
+    if (p.source.kind === 'images') for (const d of p.drawings) if (despeckle(d.line.data, d.line.width, d.line.height)) d.rev++;
     this.maps.clear();
     clearCache();
     this.history.clear();
+    this.lineStyleStart = null;
     this.frame = p.range[0];
     this.swatch = p.swatches[0]?.id ?? 1;
     this.inkPart = 0;
     this.lassoErase = false;
+    this.eraseWholeArea = false;
     this.view.scene = !!p.scene?.still;
     this.sceneContextOn = false;
     this.exportPreview = 'png';
@@ -123,6 +141,12 @@ export class App {
     this.emit('all');
   }
   setTool(t: Tool, subtract = false): void { this.tool = t; this.lassoErase = subtract; this.emit('panel'); this.emit('canvas'); }
+
+  setEraseWholeArea(on: boolean): void {
+    this.eraseWholeArea = on;
+    this.emit('panel');
+    this.emit('canvas');
+  }
 
   setFrame(f: number): void {
     const n = Math.max(1, Math.min(this.frames, Math.round(f)));
@@ -178,11 +202,19 @@ export class App {
     }
     return m;
   }
-  setFillOptions(o: Partial<FillOptions>): void { this.fillOpts = { ...this.fillOpts, ...o }; this.maps.clear(); }
+  setFillInside(on: boolean): void { this.fillInside = on; this.emit('panel'); }
+
+  setFillOptions(o: Partial<FillOptions>): void {
+    const next = { ...this.fillOpts, ...o };
+    if (next.threshold !== this.fillOpts.threshold) this.pixelScan = null;
+    this.fillOpts = next;
+    this.maps.clear();
+  }
 
   /** Mark a deliberate edit, even when an eraser clears an area that is already empty. */
-  private paintPixels(di: number, idx: number[] | Int32Array, value: number, label: string, seed?: Seed): void {
+  private paintPixels(di: number, idx: number[] | Int32Array, value: number, label: string, edit: PaintEdit = {}): void {
     const p = this.project!, d = p.drawings[di]!;
+    const { seed, updateReview, keepScan } = edit;
     const changed: number[] = [], old: number[] = [];
     const hadOwners = !!d.paintOwners;
     for (const i of idx) {
@@ -193,8 +225,9 @@ export class App {
     }
     const previousSeeds = p.seeds[di];
     const hasSeed = seed && previousSeeds?.some((s) => !s.repeated && s.swatch === seed.swatch && Math.hypot(s.x - seed.x, s.y - seed.y) < 4);
-    if (!changed.length && (!seed || hasSeed)) return;
-    const seeds = seed ? [...(previousSeeds ?? []).filter((s) => Math.hypot(s.x - seed.x, s.y - seed.y) >= 4), seed] : previousSeeds;
+    if (!changed.length && (!seed || hasSeed) && !updateReview) return;
+    const seeds = seed ? [...(previousSeeds ?? []).filter((s) => seed.reviewed ? s.x !== seed.x || s.y !== seed.y :
+      Math.hypot(s.x - seed.x, s.y - seed.y) >= 4), seed] : previousSeeds;
     const apply = (edited: boolean) => {
       if (changed.length) {
         const owners = d.paintOwners ??= paintOwners(d.paint.length);
@@ -206,7 +239,8 @@ export class App {
         d.rev++;
       }
       if (seed) replaceEntry(p.seeds, di, edited ? seeds : previousSeeds);
-      this.touch();
+      updateReview?.(edited);
+      this.touch('canvas', keepScan);
       if (seed) this.emit('panel');
     };
     apply(true);
@@ -228,8 +262,13 @@ export class App {
     const p = this.project;
     if (!p) return false;
     const di = this.di;
+    this.fillRefused = null;
     const r = fillFrom(this.mapFor(di), Math.floor(x), Math.floor(y), exact);
     if (!r) return false;
+    if (this.fillInside && isBackground(r, p.width, p.height)) {
+      this.fillRefused = 'That is the background. Fills stay inside the lines; turn off "Keep fills off the background" to colour it.';
+      return false;
+    }
     const idx: number[] = [];
     let nearest = Infinity;
     const seed = { x: Math.floor(x), y: Math.floor(y), swatch: this.swatch, area: r.count };
@@ -240,7 +279,40 @@ export class App {
       const distance = (xx - x) ** 2 + (yy - y) ** 2;
       if (distance < nearest) { nearest = distance; seed.x = xx; seed.y = yy; }
     }
-    this.paintPixels(di, idx, this.swatch, `Fill ${swatchName(p, this.swatch)}`, seed);
+    this.paintPixels(di, idx, this.swatch, `Fill ${swatchName(p, this.swatch)}`, { seed });
+    return true;
+  }
+
+  /** Colours the whole-area eraser removed entirely from a drawing, so Repeat clears their copies. */
+  private erased = new WeakMap<Drawing, Set<number>>();
+
+  /** Clear the clicked fill and its lighting matte on this drawing. */
+  eraseAreaAt(x: number, y: number): boolean {
+    const p = this.project, di = this.di;
+    if (!p) return false;
+    const sx = Math.floor(x), sy = Math.floor(y);
+    if (sx < 0 || sy < 0 || sx >= p.width || sy >= p.height) return false;
+    const d = p.drawings[di]!, anchor = sy * p.width + sx, code = d.paint[anchor];
+    if (!code) return false;
+    // Unmapped imported colours share a paint byte, so also match their actual pigment.
+    const original = code === ORIGINAL_PAINT ? d.sourceFill?.image.data : undefined;
+    const rgb = original ? pixelRgb(original, anchor * 4) : undefined;
+    const r = fillFrom(this.mapFor(di), sx, sy, false, (i) =>
+      d.paint[i] === code && (!original || pixelRgb(original, i * 4) === rgb));
+    if (!r) return false;
+    const pixels = new Int32Array(r.count);
+    let count = 0;
+    for (let yy = r.y0; yy <= r.y1; yy++) for (let xx = r.x0; xx <= r.x1; xx++) {
+      const i = yy * p.width + xx;
+      if (r.mask[i]) pixels[count++] = i;
+    }
+    this.paintPixels(di, pixels, 0, 'Erase area');
+    if (code !== ORIGINAL_PAINT && !d.paint.includes(code)) {
+      let gone = this.erased.get(d);
+      if (!gone) this.erased.set(d, gone = new Set());
+      gone.add(code);
+    }
+    this.emit('panel');
     return true;
   }
 
@@ -316,6 +388,23 @@ export class App {
     this.history.push({ label: 'Ink colour', undo: () => apply(before), redo: () => apply(color) });
   }
 
+  private lineStyleStart: { before: LineStyle | undefined } | null = null;
+
+  /** Change the shot's line colouring. Pass record = false while a slider moves, then call again with true. */
+  setLineStyle(change: Partial<LineStyle>, record = true): void {
+    const p = this.project!;
+    this.lineStyleStart ??= { before: p.lineStyle && { ...p.lineStyle } };
+    p.lineStyle = { ...lineStyleOf(p), ...change };
+    this.touch();
+    if (!record) return;
+    const { before } = this.lineStyleStart, after = { ...p.lineStyle };
+    this.lineStyleStart = null;
+    if (JSON.stringify(before ?? null) === JSON.stringify(after)) return;
+    const apply = (value: LineStyle | undefined) => { p.lineStyle = value && { ...value }; this.touch(); this.emit('panel'); };
+    this.emit('panel');
+    this.history.push({ label: 'Line colour', undo: () => apply(before), redo: () => apply(after) });
+  }
+
   /** Pick an existing swatch, or make one from preserved paint that has no swatch yet. */
   swatchAt(x: number, y: number): number {
     const p = this.project;
@@ -344,7 +433,7 @@ export class App {
     return null;
   }
 
-  reviewFor(di = this.di): { reference: number; swatch?: number } | null {
+  reviewFor(di = this.di): (Omit<FillReview, 'swatch'> & { swatch?: number }) | null {
     const p = this.project!;
     if (!p.flags[di]) return null;
     const stored = p.fillReview?.[di];
@@ -354,6 +443,68 @@ export class App {
     return near !== undefined && near !== di ? { reference: near } : null;
   }
 
+  /** Apply the reviewed swatch to one candidate, with the flag and paint in the same Undo step. */
+  applyFillCandidate(di: number, expected: ReturnType<App['reviewFor']>, x: number, y: number, choice?: FillCandidate): boolean {
+    const p = this.project, review = p?.fillReview?.[di];
+    if (!p || !review || review !== expected || !p.flags[di] || p.approved[di]) return false;
+    if (!p.swatches.some((s) => s.id === review.swatch) || (choice && !review.candidates?.includes(choice))) return false;
+    const map = this.mapFor(di), d = p.drawings[di]!, tap = y * map.w + x;
+    if (!Number.isInteger(x) || !Number.isInteger(y) || x < 0 || y < 0 || x >= map.w || y >= map.h || map.barrier[tap]) return false;
+    for (const candidate of choice ? [choice] : review.candidates ?? []) {
+      const [left, top, right, bottom] = fillCandidateBounds(candidate);
+      if (x < left || x > right || y < top || y > bottom) continue;
+      const [sx, sy] = 'seed' in candidate ? candidate.seed : [x, y];
+      const r = fillFrom(map, sx, sy, true);
+      if (!r?.mask[tap] || r.x0 !== left || r.y0 !== top || r.x1 !== right || r.y1 !== bottom || isBackground(r, map.w, map.h)) continue;
+      const idx: number[] = [];
+      let seed: Seed | undefined, nearest = Infinity;
+      for (let yy = top; yy <= bottom; yy++) for (let xx = left; xx <= right; xx++) {
+        const i = yy * map.w + xx;
+        if (!r.mask[i]) continue;
+        const paint = d.paint[i], owner = paintOwner(d.paintOwners, i);
+        if (paint !== review.swatch && owner !== REPEATED_PAINT && (paint || owner === HAND_PAINT)) continue;
+        idx.push(i);
+        if (map.barrier[i]) continue;
+        const distance = (xx - x) ** 2 + (yy - y) ** 2;
+        if (distance >= nearest) continue;
+        nearest = distance;
+        seed = { x: xx, y: yy, area: r.count, swatch: review.swatch, reviewed: true };
+      }
+      if (!seed) return false;
+      const previousFlag = p.flags[di];
+      this.paintPixels(di, idx, review.swatch, `Fill ${swatchName(p, review.swatch)} in Compare`, { seed, updateReview: (edited) => {
+        replaceEntry(p.flags, di, edited ? undefined : previousFlag);
+        replaceEntry(p.fillReview!, di, edited ? undefined : review);
+      } });
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * Repair only the highlighted pixels from the current scan: fill a gap, or clear a leak.
+   * Hand erasures inside a gap are kept, and a cleared leak becomes a hand erasure so Repeat Fills leaves it empty.
+   */
+  repairFill(finding: FillFinding): number {
+    const p = this.project, scan = this.pixelScan;
+    if (!p || !scan || !finding.runs?.length || !scan.findings.includes(finding) ||
+      p.approved[finding.drawing] || !p.approved[finding.reference] || !p.swatches.some((s) => s.id === finding.swatch)) return 0;
+    const d = p.drawings[finding.drawing]!, leak = finding.kind === 'fill-leak';
+    const threshold = this.fillOpts.threshold, pixels: number[] = [];
+    for (const [start, length] of finding.runs) for (let i = start; i < start + length; i++) {
+      if (d.line.data[i * 4 + 3]! >= threshold) continue;
+      if (leak ? d.paint[i] === finding.swatch : d.paint[i] === 0 && paintOwner(d.paintOwners, i) !== HAND_PAINT) pixels.push(i);
+    }
+    if (!pixels.length) return 0;
+    const remaining = { ...scan, findings: scan.findings.filter((entry) => entry !== finding) };
+    const name = swatchName(p, finding.swatch);
+    this.paintPixels(finding.drawing, pixels, leak ? 0 : finding.swatch, leak ? `Clear highlighted ${name} leak` : `Fill highlighted ${name} patch`, {
+      keepScan: true,
+      updateReview: (edited) => { this.pixelScan = this.fillOpts.threshold === threshold ? (edited ? remaining : scan) : null; },
+    });
+    return pixels.length;
+  }
+
   /** Repeat forward once per drawing, and use approvals as checkpoints. */
   carryFills(): { processed: number; flagged: number } {
     const p = this.project;
@@ -361,6 +512,10 @@ export class App {
     const from = this.di;
     let seeds = this.activeFillSeeds(from);
     if (!seeds.length) return { processed: 0, flagged: 0 };
+    // Colours erased away on the source drawing: their repeated copies downstream are leftovers.
+    // (Undoing the erase puts the colour back on the source, which takes it off this list.)
+    const onSource = new Set(p.drawings[from]!.paint);
+    const stale = new Set([...this.erased.get(p.drawings[from]!) ?? []].filter((id) => !onSource.has(id)));
 
     const tracked = new Set(seeds.map((s) => s.swatch));
     const visited = new Set(p.exposures.slice(0, this.ei + 1).map((e) => e.drawing));
@@ -374,6 +529,8 @@ export class App {
     };
     let reference = this.approvedBefore(this.ei + 1) ?? from;
     let baseline = referenceAreas(reference);
+    const areaTotal = (values: ReadonlyMap<number, number>) => [...values.values()].reduce((sum, n) => sum + n, 0);
+    let referencePaint = areaTotal(baseline);
     let previous = p.drawings[from]!.paint;
     let processed = 0, flagged = 0;
     const changes: { di: number; before: RepeatState; after: RepeatState }[] = [];
@@ -383,6 +540,7 @@ export class App {
       if (p.approved[di]) {
         reference = di;
         baseline = referenceAreas(di);
+        referencePaint = areaTotal(baseline);
         previous = d.paint;
         const trustedSeeds = this.activeFillSeeds(di).filter((s) => tracked.has(s.swatch));
         // Adopt the nearest approved seed for each matching part. Keep other seeds in play.
@@ -402,19 +560,26 @@ export class App {
       visited.add(di);
       processed++;
       const before = { paint: d.paint, owners: d.paintOwners, seeds: p.seeds[di], flag: p.flags[di], review: p.fillReview?.[di] };
-      const guess = repeatDrawing(d, this.mapFor(di), previous, seeds, (id) => swatchName(p, id));
-      const issue = guess.issue ?? comparePartAreas(baseline, areas(guess.paint), (id) => tracked.has(id) ? swatchName(p, id) : null);
       const manual = (before.seeds ?? []).filter((s) => !s.repeated);
+      const reviewed = manual.filter((s) => s.reviewed && d.paint[s.y * p.width + s.x] === s.swatch);
+      const guess = repeatDrawing(d, this.mapFor(di), previous, seeds, (id) => swatchName(p, id), stale, reviewed);
+      const filled = areas(guess.paint);
+      const issue = guess.issue ?? comparePartAreas(baseline, filled, (id) => {
+        if (!tracked.has(id)) return null;
+        const beforeArea = baseline.get(id) ?? 0, afterArea = filled.get(id) ?? 0;
+        // A small detail such as an eyelid can shrink while the same colour still fills the current ink.
+        if (beforeArea <= referencePaint * 0.12 && afterArea < beforeArea && guess.covered.has(id)) return null;
+        return swatchName(p, id);
+      });
       const repeated = guess.seeds.filter((s) => !manual.some((m) => m.swatch === s.swatch && Math.hypot(m.x - s.x, m.y - s.y) < 4));
       const after: RepeatState = {
         paint: guess.paint, owners: guess.owners.some(Boolean) ? guess.owners : undefined, seeds: [...manual, ...repeated],
-        flag: issue?.reason, review: issue ? { swatch: issue.swatch, reference } : undefined,
+        flag: issue?.reason, review: issue ? { swatch: issue.swatch, reference, ...(issue.candidates ? { candidates: issue.candidates } : {}) } : undefined,
       };
       const sameOwners = !before.owners || !after.owners
         ? before.owners === after.owners
         : samePixels(before.owners, after.owners);
-      if (before.flag !== after.flag || before.review?.swatch !== after.review?.swatch ||
-          before.review?.reference !== after.review?.reference || !sameOwners || !samePixels(before.paint, after.paint) ||
+      if (before.flag !== after.flag || JSON.stringify(before.review) !== JSON.stringify(after.review) || !sameOwners || !samePixels(before.paint, after.paint) ||
           JSON.stringify(before.seeds ?? []) !== JSON.stringify(after.seeds)) changes.push({ di, before, after });
       if (issue) flagged++;
       else {
@@ -484,7 +649,7 @@ export class App {
     const p = this.project;
     if (!p) return;
     this.stop();
-    const revision = this.revision, starts = exposureStarts(p);
+    const revision = this.revision, starts = exposureStarts(p), threshold = this.fillOpts.threshold;
     const findings: PixelFinding[] = [], seen = new Set<number>();
     const lights = p.lights.filter((light) => light.on && lightOpacity(p, light) > 0);
     const shapes = p.shapes.filter((shape) => !shape.remove && shape.strength > 0 && lights.some((light) => light.id === shape.light && !light.covers));
@@ -495,14 +660,20 @@ export class App {
       makeCanvas(p.width, p.height).getContext('2d', { willReadFrequently: true }) : null;
     const samples: ReturnType<typeof sampleLighting>[] = [];
     const ends: ReturnType<typeof sampleLighting>[] = [];
-    let paint: ImageData | undefined;
+    let paint: ImageData | undefined, reference: FillReference | undefined;
+    let referenceDrawing = -1, fillReferences = 0;
     let last = -1, slice = 0;
     for (const [exposure, { drawing }] of p.exposures.entries()) {
       if (performance.now() >= slice) {
         progress(exposure, p.exposures.length);
         await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
-        if (this.project !== p || this.revision !== revision || this.mode !== 'check') return;
+        if (this.project !== p || this.revision !== revision || this.mode !== 'check' || this.fillOpts.threshold !== threshold) return;
         slice = performance.now() + 24;
+      }
+      if (p.approved[drawing] && drawing !== referenceDrawing) {
+        referenceDrawing = drawing;
+        reference = p.drawings[drawing]!.paint.some(Boolean) ? fillReference(p.drawings[drawing]!, p.width, threshold) : undefined;
+        if (reference?.foreground.size) fillReferences++;
       }
       if (!lit && seen.has(drawing)) continue;
       const line = p.drawings[drawing]!.line.data, frame = starts[exposure]!;
@@ -518,6 +689,11 @@ export class App {
         seen.add(drawing);
         const report = paintSpecks(paint, line);
         if (report.count) findings.push({ ...report, kind: 'paint', drawing, exposure, frame });
+        if (reference && !p.approved[drawing]) {
+          for (const issue of fillCoverage(p.drawings[drawing]!, p.width, threshold, reference)) {
+            findings.push({ ...issue, reference: referenceDrawing, drawing, exposure, frame });
+          }
+        }
       }
       if (lit) {
         composeFrame(p, exposure, { color: true, line: true, lights: true }, lit.canvas);
@@ -541,7 +717,7 @@ export class App {
         frame: starts[exposure]!, count: 1, spots: [spot] });
     }
     findings.sort((a, b) => a.frame - b.frame);
-    this.pixelScan = { drawings: seen.size, findings, tracking };
+    this.pixelScan = { drawings: seen.size, fillReferences, findings, tracking };
     this.emit('panel');
   }
 
@@ -571,16 +747,67 @@ export class App {
 
   // ---- swatches
 
+  selectSwatch(id: number): void {
+    if (id === this.swatch || !this.project?.swatches.some((s) => s.id === id)) return;
+    this.swatch = id;
+    this.emit('panel');
+  }
+
   addSwatch(color: string, name?: string): number {
     return this.appendSwatches([{ color, name }], 'Add swatch')[0]?.id ?? 0;
+  }
+
+  duplicateSwatch(id: number): number {
+    const source = this.project?.swatches.find((s) => s.id === id);
+    if (!source) return 0;
+    const { name, color, grad, shadowColor } = source;
+    return this.appendSwatches([{ name: `${name} copy`, color, grad: grad && { ...grad }, shadowColor }], 'Duplicate swatch')[0]?.id ?? 0;
+  }
+
+  removeSwatch(id: number): string | null {
+    const p = this.project!;
+    const index = p.swatches.findIndex((s) => s.id === id);
+    if (index < 0) return 'Swatch already removed.';
+    if (p.swatches.length === 1) return 'Keep one swatch to paint with. You can change its colour or name.';
+    if (p.shapes.some((shape) => shape.part === id) || p.shadowSuggestions?.some((s) => s.part === id)) {
+      return 'A light uses this swatch as a mask. Change the light’s clipping part before removing it.';
+    }
+    if (p.inkColors?.[id] !== undefined || p.drawings.some((d) => d.ink?.includes(id))) {
+      return 'This swatch is linked to line colour. Clear the line colour before removing it.';
+    }
+    if (p.drawings.some((d) => d.paint.includes(id) || d.paintLooks?.[id] || d.matteFeather?.[id])) {
+      return 'This swatch is used by paint or a matte. Clear those edits before removing it.';
+    }
+    // Erased fills can leave inactive seeds and old Check comparisons behind. Drop those links
+    // before this ID can be issued again, and restore them if the removal is undone.
+    const before = p.swatches, selection = this.swatch, seeds = p.seeds, flags = p.flags, review = p.fillReview;
+    const remaining = before.filter((s) => s.id !== id);
+    const nextSeeds = { ...seeds }, nextFlags = { ...flags }, nextReview = review && { ...review };
+    for (const [di, entries] of Object.entries(seeds)) {
+      const kept = entries.filter((s) => s.swatch !== id);
+      if (kept.length !== entries.length) replaceEntry(nextSeeds, Number(di), kept.length ? kept : undefined);
+    }
+    if (nextReview) for (const [di, entry] of Object.entries(nextReview)) {
+      if (entry.swatch === id) { delete nextReview[Number(di)]; delete nextFlags[Number(di)]; }
+    }
+    const nextSelection = selection === id ? remaining[Math.min(index, remaining.length - 1)]!.id : selection;
+    const redo = () => {
+      p.seeds = nextSeeds; p.flags = nextFlags; p.fillReview = nextReview;
+      this.applyPalette(remaining, nextSelection);
+    };
+    redo();
+    this.history.push({ label: 'Remove swatch', undo: () => {
+      p.seeds = seeds; p.flags = flags; p.fillReview = review;
+      this.applyPalette(before, selection);
+    }, redo });
+    return null;
   }
 
   pickReferenceColor(color: string): number {
     const value = hexRgb(color);
     const id = this.project!.swatches.find((s) => hexRgb(s.color) === value)?.id;
     if (id === undefined) return this.addSwatch(color);
-    this.swatch = id;
-    this.emit('panel');
+    this.selectSwatch(id);
     return id;
   }
 
@@ -595,31 +822,34 @@ export class App {
     return this.appendSwatches(picks.map((color) => ({ color })), 'Add reference swatches').length;
   }
 
-  private appendSwatches(colors: { color: string; name?: string }[], historyLabel: string): Swatch[] {
+  private appendSwatches(colors: { color: string; name?: string; grad?: Gradient | null; shadowColor?: string }[], historyLabel: string): Swatch[] {
     const p = this.project!;
     const before = p.swatches, selection = this.swatch;
     const next = { ...p, swatches: [...before] };
     const added: Swatch[] = [];
-    for (const { color, name } of colors) {
+    for (const { color, name, grad = null, shadowColor } of colors) {
       const id = nextSwatchId(next);
       if (!id) break;
-      const s = { id, name: name ?? `Swatch ${next.swatches.length + 1}`, color, grad: null };
+      const s = { id, name: name ?? `Swatch ${id}`, color, grad, shadowColor };
       added.push(s);
       next.swatches.push(s);
     }
     if (added.length) {
-      const apply = (swatches: Swatch[], swatch: number) => {
-        p.swatches = swatches;
-        this.swatch = swatch;
-        clearCache();
-        this.touch();
-        this.emit('panel');
-      };
-      const redo = () => apply(next.swatches, added[added.length - 1]!.id);
+      const redo = () => this.applyPalette(next.swatches, added[added.length - 1]!.id);
       redo();
-      this.history.push({ label: historyLabel, undo: () => apply(before, selection), redo });
+      this.history.push({ label: historyLabel, undo: () => this.applyPalette(before, selection), redo });
     }
     return added;
+  }
+
+  private applyPalette(swatches: Swatch[], selection: number): void {
+    this.project!.swatches = swatches;
+    this.swatch = selection;
+    if (this.inkPart && !swatches.some((s) => s.id === this.inkPart)) this.inkPart = 0;
+    if (this.part && !swatches.some((s) => s.id === this.part)) this.part = 0;
+    clearCache();
+    this.touch();
+    this.emit('panel');
   }
 
   setReference(reference?: ReferenceImage): void {
@@ -692,7 +922,9 @@ export class App {
     Object.assign(s, change);
     const after = { name: s.name, color: s.color, grad: s.grad };
     clearCache(); this.touch();
-    if (record) this.history.push({ label: 'Change swatch', undo: () => { Object.assign(s, before); clearCache(); this.touch(); this.emit('panel'); }, redo: () => { Object.assign(s, after); clearCache(); this.touch(); this.emit('panel'); } });
+    if (!record) return;
+    this.history.push({ label: 'Change swatch', undo: () => { Object.assign(s, before); clearCache(); this.touch(); this.emit('panel'); }, redo: () => { Object.assign(s, after); clearCache(); this.touch(); this.emit('panel'); } });
+    this.emit('panel');
   }
 
   // ---- light

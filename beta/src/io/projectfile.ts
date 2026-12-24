@@ -20,14 +20,19 @@
 import { BlobWriter, TextReader, BlobReader as ZBlobReader, ZipWriter, type FileEntry } from '@zip.js/zip.js';
 import { updateFillFlag } from '../core/check';
 import { paintOwner, paintOwners, setPaintOwner } from '../core/fill-ownership';
-import { defaultLights, type Drawing, type Project } from '../core/project';
+import { defaultLights, gradientAngle, type Drawing, type Gradient, type Project } from '../core/project';
 import { decode, decodePlane } from './images';
 import { entryBlob, entryBytes, shownName } from './zipread';
 
 export const FORMAT = 'tiedown';
-export const VERSION = 19;
+export const VERSION = 20;
 const REFERENCE_PATH = 'reference/image';
 const SCENE_PATH = 'reference/scene';
+
+/** Older or interrupted files can be missing a usable angle. Keep the gradient and its colours. */
+function restoreGradientAngle(gradient?: Gradient | null): void {
+  if (gradient && typeof gradient === 'object' && !Number.isFinite(gradient.angle)) gradient.angle = gradientAngle(gradient);
+}
 
 function canvasBlob(c: HTMLCanvasElement): Promise<Blob> {
   return new Promise((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error('Could not make a picture'))), 'image/png'));
@@ -55,6 +60,7 @@ function lineToCanvas(line: ImageData): HTMLCanvasElement {
 }
 
 function projectVersion(p: Project): number {
+  if (p.lineStyle) return 20;
   if (p.layerDrafts?.length) return 19;
   if (p.shapes.some((s) => s.texture)) return 18;
   if (p.shapes.some((s) => s.holdMotion || s.light === 'transmission') || p.lights.some((l) => l.id === 'transmission' && l.on)) return 17;
@@ -152,8 +158,10 @@ export async function openProject(entries: FileEntry[]): Promise<Project> {
       const png = await entryBlob(entry);
       sourceFill = { image: await decodePlane(png, raw.width, raw.height), png };
     }
+    const paintLooks: Drawing['paintLooks'] = raw.drawings[i].paintLooks;
+    for (const look of Object.values(paintLooks ?? {})) restoreGradientAngle(look?.grad);
     drawings.push({ id: raw.drawings[i].id, line, rasterLine, paint, paintOwners: owners, ink, sourceFill,
-      paintLooks: raw.drawings[i].paintLooks, matteFeather: raw.drawings[i].matteFeather, rev: 0 });
+      paintLooks, matteFeather: raw.drawings[i].matteFeather, rev: 0 });
   }
   let reference: Project['reference'];
   if (raw.reference) {
@@ -173,10 +181,12 @@ export async function openProject(entries: FileEntry[]): Promise<Project> {
   void _f; void _v;
   const dismissed = Array.isArray(dismissedLighting) ? dismissedLighting.filter((value) => typeof value === 'string') : undefined;
   const lights: Project['lights'] = Array.isArray(rest.lights) ? rest.lights : defaultLights();
+  for (const swatch of (rest.swatches ?? []) as Project['swatches']) restoreGradientAngle(swatch.grad);
   const missing = defaultLights().filter((l) => !lights.some((old) => old.id === l.id));
   const shapes: Project['shapes'] = [];
   let texturePixels = 0;
   for (const [index, { texture, ...shape }] of (storedShapes ?? []).entries()) {
+    restoreGradientAngle(shape.gradient);
     if (texture && Number.isInteger(texture.count) && texture.count > 0 && texture.count <= 32) {
       const masks: ImageData[] = [];
       for (let i = 0; i < texture.count; i++) {

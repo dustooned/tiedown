@@ -38,8 +38,13 @@ interface CompFile {
   duration?: number | null;
   background?: string | null;
   folder?: string | null;
+  playbackRange?: { start: number; end: number };
 }
-interface ProjectFile { format?: string; schema: number; name: string; canvas: { width: number; height: number }; fps: number; main: string; comps: Record<string, CompFile>; drawings: Record<string, DrawingFile> }
+interface ProjectFile {
+  format?: string; schema: number; name: string; canvas: { width: number; height: number }; fps: number; main: string;
+  savedBy?: string; created?: string; modified?: string; folders?: Record<string, { name: string; parent: string | null }>;
+  comps: Record<string, CompFile>; drawings: Record<string, DrawingFile>;
+}
 
 /** 2Dope's schema numbers this reader has been written against. */
 export const KNOWN_SCHEMA = 22;

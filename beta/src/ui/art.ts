@@ -59,6 +59,8 @@ export const ART = {
     + `<g transform="translate(166 40)"><rect width="52" height="48" rx="3" fill="${INK}" stroke="${PAPER}" stroke-width="1.4"/>${[0, 1, 2, 3, 4, 5].map((i) => `<rect x="${4 + (i % 3) * 16}" y="${i < 3 ? 4 : 38}" width="10" height="6" rx="1" fill="${PAPER}"/>`).join('')}<rect x="6" y="14" width="40" height="20" fill="${TEAL}"/></g>`],
   styles: ['#26262d', [0, 1, 2, 3].map((i) => `<g transform="translate(${22 + i * 52} 28)"><rect width="44" height="70" rx="4" fill="${PAPER}" stroke="${INK}" stroke-width="1.3"/>${i > 0 ? `<rect x="4" y="5" width="36" height="5" rx="1.5" fill="${SOFT}"/>` : ''}${i > 0 ? `<rect x="4" y="14" width="7" height="${30 + i * 4}" rx="1.5" fill="${TEAL}" opacity=".7"/>` : `<rect x="4" y="14" width="5" height="18" rx="1.5" fill="${TEAL}" opacity=".7"/>`}${i > 1 ? `<rect x="31" y="14" width="9" height="40" rx="1.5" fill="${GOLD}" opacity=".7"/>` : ''}<rect x="4" y="${i === 3 ? 52 : 60}" width="36" height="${i === 3 ? 13 : 5}" rx="1.5" fill="${RED}" opacity=".6"/></g>`).join('')],
   empty: ['#26262d', frames(80, 70, 3) + plus(170, 96)],
+  // a saved project that has no thumbnail yet
+  noPreview: ['#333038', frames(80, 70, 3) + head(120, 64, 0.5)],
 } as const satisfies Record<string, readonly [string, string]>;
 
 export type ArtName = keyof typeof ART;

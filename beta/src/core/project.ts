@@ -9,6 +9,10 @@
 export interface Gradient { kind: 'linear' | 'radial'; color2: string; angle: number }
 export interface PaintLook { color: string; grad: Gradient | null }
 
+export function gradientAngle(gradient: Gradient): number {
+  return Number.isFinite(gradient.angle) ? gradient.angle % 360 : 90;
+}
+
 export interface Swatch {
   /** 1..255. 0 in paint means "not painted". */
   id: number;
@@ -22,6 +26,32 @@ export interface Swatch {
 
 /** In drawings with sourceFill, this paint byte keeps the original RGBA pixel directly. */
 export const ORIGINAL_PAINT = 255;
+
+/** How TieDown recolours the drawn lines across the shot. */
+export interface LineStyle {
+  /** False shows every line in its drawn colour. Ink colours and brush marks stay saved. */
+  on: boolean;
+  /** Lines without their own ink colour take a darker shade of the fill beside them. */
+  matchFills?: boolean;
+  /** For matched lines, how much darker than the fill, 0–100. */
+  depth?: number;
+  /** How much the new colour replaces the drawn colour, 0–100. */
+  mix?: number;
+}
+
+export const DEFAULT_LINE_STYLE: Required<LineStyle> = { on: true, matchFills: false, depth: 45, mix: 100 };
+
+export function lineStyleOf(p: Pick<Project, 'lineStyle'>): Required<LineStyle> {
+  const s = p.lineStyle, clamp = (v: unknown, d: number) => Number.isFinite(v) ? Math.max(0, Math.min(100, v as number)) : d;
+  return { on: s?.on !== false, matchFills: !!s?.matchFills, depth: clamp(s?.depth, DEFAULT_LINE_STYLE.depth), mix: clamp(s?.mix, DEFAULT_LINE_STYLE.mix) };
+}
+
+/** Whether this drawing's lines differ from their drawn colour. */
+export function linesRecoloured(p: Project, di: number): boolean {
+  const style = lineStyleOf(p);
+  if (!style.on || style.mix <= 0) return false;
+  return style.matchFills || !!p.drawings[di]?.ink || Object.keys(p.inkColors ?? {}).length > 0;
+}
 
 export interface Drawing {
   id: string;
@@ -156,11 +186,20 @@ export function resolvedLightShape(p: Project, shape: Shape): Shape {
 }
 
 /** A fill the student made, kept so it can be repeated on later drawings. */
-export interface Seed { x: number; y: number; swatch: number; area: number; repeated?: true }
+export interface Seed { x: number; y: number; swatch: number; area: number; repeated?: true; reviewed?: true }
+
+type FillBounds = readonly [left: number, top: number, right: number, bottom: number];
+/** Older saves stored only the inclusive bounds. New candidates retain the original flood seed. */
+export type FillCandidate = FillBounds | { bounds: FillBounds; seed: readonly [x: number, y: number] };
+
+export function fillCandidateBounds(candidate: FillCandidate): FillBounds {
+  return 'bounds' in candidate ? candidate.bounds : candidate;
+}
 
 export interface FillReview {
   swatch: number;
   reference: number;
+  candidates?: readonly FillCandidate[];
 }
 
 export interface ShadowSuggestion {
@@ -201,6 +240,8 @@ export interface Project {
   dismissedLighting?: string[];
   /** Shot-wide ink colours linked to flat swatches. Part 0 is the default for all ink. */
   inkColors?: Record<number, string>;
+  /** Shot-wide switches for line colouring. Absent means on, full strength, with no fill matching. */
+  lineStyle?: LineStyle;
   /** An independent viewing and color-sampling image, excluded from artwork exports. */
   reference?: ReferenceImage;
   /** A preview backdrop behind the drawing in Fill and Light. */
@@ -251,17 +292,14 @@ export function defaultLights(): Light[] {
   ];
 }
 
-export const STARTER_SWATCHES: Omit<Swatch, 'id'>[] = [
-  { name: 'Skin', color: '#f5c4b3', grad: null },
-  { name: 'Hair', color: '#fac775', grad: { kind: 'linear', color2: '#ba7517', angle: 90 } },
-  { name: 'Coat', color: '#534ab7', grad: null },
-  { name: 'Eyes', color: '#ffffff', grad: null },
-];
+export function defaultSwatch(): Swatch {
+  return { id: 1, name: 'Swatch 1', color: '#9fd4c9', grad: null };
+}
 
 export function newProject(name: string, width: number, height: number, fps = 24): Project {
   return {
     name, width, height, fps, drawings: [], exposures: [],
-    swatches: STARTER_SWATCHES.map((s, i) => ({ ...s, id: i + 1 })),
+    swatches: [defaultSwatch()],
     lights: defaultLights(), shapes: [], seeds: {}, flags: {}, approved: {},
     range: [1, 1], source: { kind: 'images', name }, nextShape: 1,
   };

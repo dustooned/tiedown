@@ -1,6 +1,6 @@
 # TieDown build plan
 
-Draft 18, 2026-12-13. Background research: [TieDown-Project-Notes.md](TieDown-Project-Notes.md), [Klaus-Tools-Video-Notes.md](Klaus-Tools-Video-Notes.md) and [Lighting-Reference-Tutorials.md](Lighting-Reference-Tutorials.md). Where they differ, this plan wins.
+Draft 19, 2026-12-23. Background research: [TieDown-Project-Notes.md](TieDown-Project-Notes.md), [Klaus-Tools-Video-Notes.md](Klaus-Tools-Video-Notes.md) and [Lighting-Reference-Tutorials.md](Lighting-Reference-Tutorials.md). Where they differ, this plan wins.
 
 ## What it is
 
@@ -20,6 +20,12 @@ A small app that colors and lights a student's finished animation, then hands it
 **Line art belongs to the student.** TieDown does not trace, restyle or smooth it. Brush and eraser cover small touch-ups.
 
 **Not building:** drawing or animating tools, rigging, audio, shot editing, camera moves.
+
+## Projects on Home
+
+Use folders for shots, scenes, or assignments. Drag a project card onto a folder or onto the Projects breadcrumb to take it out. The Move control handles the same filing on a phone or with the keyboard. Folders can be renamed or removed. Removing a folder returns its projects to the main list.
+
+Drop files on a folder card to import them there, or use Import files in the current folder. Project archives can be imported together, including a ZIP of projects. Import stays on Home so students can open the shot they want. Each card can download its editable `.tiedown` copy. Folder placement is stored in the browser library.
 
 ## Controls
 
@@ -176,7 +182,7 @@ Following the part's matte should handle movement, size and tilt. Head turns wil
 
 TieDown opens and saves `.2dope` files, so line, fill, layers and timing are read directly.
 
-**Pick the layers.** In Fill or Light, turn on **Show live 2Dope scene** to see the original layers play around the working character in their native order. **Switch 2Dope layer** moves between editable characters in one TieDown project and preserves their individual work. The original is needed for live context or adding a layer. Saved layers can be switched offline. Send can add each finished character to the same returned copy.
+**Pick the layers.** In Fill or Light, turn on **Show live 2Dope scene** to see the original layers play around the working character in their native order. **Switch 2Dope layer** moves between editable characters in one TieDown project and preserves their individual work. The original is needed for live context or adding a layer. Saved layers can be switched offline. In Send, **Send all project layers to 2Dope** returns every editable layer in a single copy with the original scene around them. **Add to or update a returned 2Dope copy** still works one layer at a time.
 
 Each chosen layer stays a plain layer, unchanged and hidden. Its own **TieDown** precomp sits directly above it, holding line, light layers and color.
 
@@ -242,7 +248,7 @@ These cases were identified by reading 2Dope's code. The round-trip results abov
 | # | Build | Done when |
 |---|---|---|
 | **1. Open and save** | `.2dope`, image sequence and ZIP import, preserve existing paint, layer picking, timeline (drawings, holds, play, start and end), autosave, project file, device detection, Simple screen style | A 10-second shot goes into TieDown and back to 2Dope intact. The student can move the saved project from an iPad to a lab PC |
-| **2. Fill** | Click and drag fill, gap closing, part view, undo, independent reference viewer and scene background preview, eyedropper, labeled swatches, gradients | A student opens a reference, inspects it without changing any swatches, and then samples a color. They fill a drawing with that color and a gradient. The ink survives the round trip |
+| **2. Fill** | Click and drag fill, gap closing, part view, undo, whole-area eraser, independent reference viewer and scene background preview, eyedropper, labeled swatches, gradients | A student opens a reference, samples a color, and paints a gradient. They can clear an accidental fill and its lighting matte with one tap and keep the line art |
 | **3. Check** | Repeat fills and preserve hand corrections and approvals. Compare fill flags with the last approved drawing. Compare lighting flags side by side with a short playback loop, open the light key, or dismiss an intentional change. Rematch fills and light when the source is revised | A blink and a hand crossing the face exercise the flags. The student can see which region needs checking. Repeat preserves hand corrections and approvals. Revising one drawing sends it to Check and keeps the work on the other drawings |
 | **4. Shadow** | Lit side and Shadow in Single color mode, custom shapes with corner editing at keys, Part view in Light, snap to line, format-specific export preview and switches, PNG layers, web link | A hand-drawn shadow follows a head turn with a few keys. The reopened 2Dope file matches the preview for the core lighting passes |
 | **5. Pictures and video** | Video import, white background removal, set holds, MP4 export. Use a compressed digital line-art clip to test the import and fill together | The clip can be filled, checked and shadowed, then opened in the class film editor at the expected dimensions, frame rate and duration |
@@ -282,7 +288,11 @@ If time runs short, drop step 7, then step 6. If the core itself looks at risk, 
 
 **Moving hold and multiple-character proof.** A textured shadow moved during the first student hold. After save and reopen, six combined PNGs from inside the hold matched the TieDown render. Six sampled 2Dope frames matched Send in each of three switch settings. A separate two-character source kept the first returned precomp when the second character was added.
 
-**Live scene proof.** A crossing hand moved in front of the working face at the correct source frame during a seven-frame held drawing. A fill click landed in the translated face and stayed editable beneath the hand. Two layers retained independent edits through a switch and reopened from one `.tiedown` without reconnecting the original. The live view also opened the layered 29-frame student blink shot and kept its 12-, 5- and 12-frame holds. Send stayed isolated to the working layer.
+**Live scene proof.** A crossing hand moved in front of the working face at the correct source frame during a seven-frame held drawing. A fill click landed in the translated face and stayed editable beneath the hand. Two layers retained independent edits through a switch and reopened from one `.tiedown` without reconnecting the original. The live view also opened the layered 29-frame student blink shot and kept its 12-, 5- and 12-frame holds. Send preview showed the working layer alone.
+
+**Whole-project return proof.** From the reopened hand-and-face fixture, reconnecting the original and sending all project layers produced one file that opened through 2Dope’s normal import. The returned layers kept their separate edits, placement in the layer stack, and hold lengths. The original assets and background also matched. Updating a visible layer in an existing return kept it visible.
+
+**All edited layers together.** The live scene now plays every edited layer with its own fills, and in Light with its lights, while one layer stays editable. On the synthetic hand-and-face fixture, a shadow drawn on the face showed while the hand was being edited, an erased part of the hand uncovered the painted face, and all nine playback frames matched, including the two before the face enters. It held after save, reload and reconnecting the original. In a rough desktop timing with three 1920 × 1080 layers of 12 drawings, the first pass took about 210 ms per drawing change and later loops about 40 ms, close to one layer alone. A layer that does not fit in memory shows its source artwork, and TieDown names it. That limit and a physical iPad still need a check.
 
 **Additional formats and offline proof.** Desktop Chrome opened SVG, PSD, a two-page PDF, named OpenRaster layers and a numbered 2Dope sequence with its 30 fps manifest. A layered PSD and an OpenRaster frame reopened with named ink and colour. GIF reopened with its timing, a sprite sheet ZIP downloaded, and the production workspace reopened in Chrome with networking disabled.
 
@@ -299,6 +309,18 @@ Use what slows students down in the pilot to order the work on per-swatch shadow
 ## Testing the fill and flags
 
 The browser hand-crossing fixture passed in Check. Compare highlighted the face beside the approved drawing. After a brush fix, an erasure, and a save and reopen, repeating again kept both corrections. A separate test caught gradual drift against the last approval. Repeat protects existing paint in older projects, but older saves did not record deliberate erasures.
+
+Repeat now leaves close matches unfilled when size and distance give it several plausible regions. Check names the swatch and Compare outlines the possible areas. The blink fixture with two nearby pockets and the large move fixture with two equal destinations both used to paint one pocket arbitrarily. Both now ask for a decision. The gap, hand crossing, and single moving eye fixtures still behave as expected.
+
+On a half-size comparison against four swatches in the student blink, counting the painted pieces removed two false split flags, one entering and one leaving the blink. Both runs produced the same paint. About 1–2% of the reference paint was still missing at each transition.
+
+Scan shot now uses an approved drawing to identify the expected colour in later closed regions. Check highlights missing paint or paint that leaks into the open background and can zoom to the patch. On the full-size 29-frame student blink, the normal blink and return produced zero fill-coverage flags. The scan located both planted 12 × 12-pixel defects. The hand-crossing fixture passed with the face and hand colours in their intended areas.
+
+An ambiguous Repeat Fills flag can now be resolved in Compare by tapping an outlined area or choosing its numbered button. Undo restores both the paint and the flag. The two-pocket blink fixture kept the chosen fill after save, reopen, and another Repeat Fills pass. A simulated phone tap on the hand-crossing fixture kept the hand paint, brush correction, erasure, and holds.
+
+Check can fill an exact missing-paint patch from the approved swatch. On the full-size student blink it repaired all 144 planted pixels and left the separate leak flagged. Undo restored the gap and its flag, and Redo and save and reopen kept the repair. In the hand-crossing fixture, a simulated phone tap filled 128 pixels around a 16-pixel hand erasure and kept the glove paint.
+
+Check can also clear a marked leak. The marks now reach the ink, so no coloured rim is left behind. In the coverage fixture, clearing the leak kept the face paint and the separate missing-fill flag. Undo and Redo restored both states, and a new scan after save and reopen stayed clear. Repeat Fills left the cleared space empty in a unit test.
 
 - Keep a few test shots with hand-checked mattes, including a head turn, blink, held drawing and hand crossing. Include one picture sequence and one video.
 - After each change, count errors caught, errors missed and false flags.
@@ -322,6 +344,7 @@ Send offers a layered PSD or OpenRaster for one frame and sprite sheets for the 
 
 - Standalone browser app (Vite, TypeScript) on GitHub Pages. Work stays on the student's computer.
 - Reuse from `2Dope\beta`: project files, device and memory handling, masks and video. Check each before relying on it.
+- `beta/scripts/build-2dope-scene.mjs` builds the live scene renderer from 2Dope. It was rebuilt on 2026-12-23 from commit `efe6f36`, and the renderer code matched the previous bundle. The script stops if a 2Dope file it bundles has uncommitted edits. Run it again when 2Dope changes how it draws. The vector ink and media code in `beta/src/vendor` still name the older `002ae6d` commit, which is no longer in the repository.
 - Held drawings are stored once. Hand edits are kept apart from automatic results, so re-running never erases them.
 - Fill references: SPA's Photoshop flatting tips, which show a plain bucket fill leaving a pale edge, and their outline, select, grow and fill routine. TieDown does that routine in one click.
 - Lighting references: `Shadow-Study.html`, the two Jesper time-lapses, the LAS demo in "Tools used at Klaus" (Les Films du Poisson Rouge), and four general 2D lighting tutorials (Shadow Studio 2, EbSynth, Moho 14, manual After Effects shading; see [Lighting-Reference-Tutorials.md](Lighting-Reference-Tutorials.md)). SPA's painting time-lapses also check light and dark in grey, and add occlusion and bounce last. Copy the workflow and technique, not any studio's art or screen design.

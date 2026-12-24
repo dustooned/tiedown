@@ -74,6 +74,12 @@ export function samplePoster(): string {
 /** 10 drawings, mostly on twos with one longer hold, 24 fps. */
 export function sampleProject(): Project {
   const p = newProject('Sample head turn', W, H, 24);
+  p.swatches = [
+    { id: 1, name: 'Skin', color: '#f5c4b3', grad: null },
+    { id: 2, name: 'Hair', color: '#fac775', grad: { kind: 'linear', color2: '#ba7517', angle: 90 } },
+    { id: 3, name: 'Coat', color: '#534ab7', grad: null },
+    { id: 4, name: 'Eyes', color: '#ffffff', grad: null },
+  ];
   p.source = { kind: 'sample', name: 'Sample head turn' };
   const holds = [2, 2, 2, 3, 2, 2, 2, 4, 2, 3];
   const n = holds.length;

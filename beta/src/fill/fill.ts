@@ -63,7 +63,7 @@ function distanceToBarrier(barrier: Uint8Array, w: number, h: number, cap: numbe
 }
 
 /** Nearest non-barrier pixel to (sx, sy) within `radius`, or -1. */
-function nearestOpen(barrier: Uint8Array, w: number, h: number, sx: number, sy: number, radius: number): number {
+function nearestOpen(barrier: Uint8Array, w: number, h: number, sx: number, sy: number, radius: number, inside: (i: number) => boolean): number {
   let best = -1;
   let bestD = Infinity;
   for (let dy = -radius; dy <= radius; dy++) {
@@ -73,7 +73,7 @@ function nearestOpen(barrier: Uint8Array, w: number, h: number, sx: number, sy: 
       if (x < 0 || y < 0 || x >= w || y >= h) continue;
       const i = y * w + x;
       const d = dx * dx + dy * dy;
-      if (!barrier[i] && d < bestD) {
+      if (!barrier[i] && d < bestD && inside(i)) {
         best = i;
         bestD = d;
       }
@@ -135,6 +135,20 @@ export interface FillMap {
   opts: FillOptions;
 }
 
+/**
+ * Whether a fill is the open space around the drawing rather than a part of it: it reaches all four
+ * edges of the picture, or covers at least half of the picture's border. A body cut off by the bottom
+ * edge touches one edge, or a short run of three, so it still counts as a part.
+ */
+export function isBackground(r: FillResult, w: number, h: number): boolean {
+  if (r.x0 > 0 && r.y0 > 0 && r.x1 < w - 1 && r.y1 < h - 1) return false;
+  let edge = 0;
+  for (let x = 0; x < w; x++) edge += r.mask[x]! + r.mask[(h - 1) * w + x]!;
+  for (let y = 1; y < h - 1; y++) edge += r.mask[y * w]! + r.mask[y * w + w - 1]!;
+  const all = r.x0 === 0 && r.y0 === 0 && r.x1 === w - 1 && r.y1 === h - 1;
+  return all || edge >= (w + h - 2);
+}
+
 export function prepareFill(alpha: Uint8Array, w: number, h: number, opts: FillOptions = DEFAULT_FILL): FillMap {
   const N = w * h;
   const barrier = new Uint8Array(N);
@@ -155,24 +169,22 @@ export function computeFill(alpha: Uint8Array, w: number, h: number, sx: number,
 /**
  * The fill for a seed on a prepared map. `exact` refuses seeds on a line instead of moving them to
  * the nearest open pixel (drag and lasso fills use it, so a finger crossing a line does not fill
- * the region on the other side by accident).
+ * the region on the other side by accident). `inside` can restrict the fill to existing paint.
  */
-export function fillFrom(map: FillMap, sx: number, sy: number, exact = false, selection?: Uint8Array): FillResult | null {
+export function fillFrom(map: FillMap, sx: number, sy: number, exact = false, inside: (i: number) => boolean = () => true): FillResult | null {
   const { w, h, alpha, barrier, dist, want, opts } = map;
   if (sx < 0 || sy < 0 || sx >= w || sy >= h) return null;
   const N = w * h;
   let seed = sy * w + sx;
-  if (selection && !selection[seed]) return null;
+  if (!inside(seed)) return null;
   if (barrier[seed]) {
     if (exact) return null;
-    seed = nearestOpen(barrier, w, h, sx, sy, 3);
+    seed = nearestOpen(barrier, w, h, sx, sy, 3, inside);
     if (seed < 0) return null;
   }
-  if (selection && !selection[seed]) return null;
 
   // Gap closing: block pixels within `rr` of a line. rr is capped so the seed itself stays open.
   const rr = dist ? Math.min(want, Math.max(0, dist[seed]! - 1)) : 0;
-  const inside = (i: number) => !selection || !!selection[i];
   const open = (i: number) => inside(i) && (dist ? dist[i]! > rr : !barrier[i]);
 
   // Flood fill from the seed through open pixels.
