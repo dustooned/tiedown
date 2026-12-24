@@ -57,7 +57,44 @@ export function removeWhite(img: ImageData): ImageData {
     d[i + 2] = Math.max(0, Math.min(255, Math.round(255 - (255 - b) * k)));
     d[i + 3] = a;
   }
+  despeckle(d, img.width, img.height);
   return out;
+}
+
+/** Specks this small and this faint are paper grain, dust or video noise, not drawing. */
+const SPECK_PIXELS = 3, SPECK_ALPHA = 200, SPECK_SEEN = 8;
+
+/**
+ * Clear tiny faint specks from line art whose white background was removed. Paper grain and
+ * compression noise leave lone pixels a little darker than white; once the white is gone they turn
+ * into tinted dots that show on a dark background and break up fills. Returns how many were cleared.
+ */
+export function despeckle(d: Uint8ClampedArray, w: number, h: number): number {
+  const N = w * h, seen = new Uint8Array(N), group: number[] = [];
+  let cleared = 0;
+  for (let start = 0; start < N; start++) {
+    if (seen[start] || d[start * 4 + 3]! < SPECK_SEEN) continue;
+    group.length = 0;
+    group.push(start);
+    seen[start] = 1;
+    // Walk the whole group even once it is too big, so no part of a real stroke is judged alone.
+    let strongest = 0;
+    for (let k = 0; k < group.length; k++) {
+      const i = group[k]!, x = i % w, y = (i - x) / w;
+      strongest = Math.max(strongest, d[i * 4 + 3]!);
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const xx = x + dx, yy = y + dy;
+        if (xx < 0 || yy < 0 || xx >= w || yy >= h) continue;
+        const j = yy * w + xx;
+        if (seen[j] || d[j * 4 + 3]! < SPECK_SEEN) continue;
+        seen[j] = 1;
+        group.push(j);
+      }
+    }
+    if (group.length > SPECK_PIXELS || strongest >= SPECK_ALPHA) continue;
+    for (const i of group) { d[i * 4 + 3] = 0; cleared++; }
+  }
+  return cleared;
 }
 
 /** Shrink a picture so its longest side fits `max` (Lite devices). */

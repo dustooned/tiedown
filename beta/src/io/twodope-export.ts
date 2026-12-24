@@ -127,7 +127,7 @@ export async function exportStandaloneTwoDope(p: Project, choice: ExportChoice, 
   const makeLayer = layerFactory(p, frames, 'td'), writeCel = rasterWriter(file, zip, 'td', celNumbers(file));
   const line = makeLayer('line', 'Line');
   line.visible = choice.line;
-  const shades = inkLights(p, choice), lines = new Map<number, string>(), art = withRasterLines(p);
+  const shades = inkLights(p, choice), lines = new Map<number, string>();
   try {
     const passes = await writePaintLayers(p, choice, makeLayer, writeCel, async (i) => {
       onProgress?.(i, p.exposures.length);
@@ -135,7 +135,7 @@ export async function exportStandaloneTwoDope(p: Project, choice: ExportChoice, 
       if (!shades.length) {
         let cel = lines.get(drawing);
         if (!cel) {
-          cel = await writeCel('line', drawing, 'line', inkLayer(art, drawing));
+          cel = await writeCel('line', drawing, 'line', inkLayer(p, drawing));
           lines.set(drawing, cel);
         }
         line.exposures!.push({ drawing: cel, length });
@@ -144,7 +144,7 @@ export async function exportStandaloneTwoDope(p: Project, choice: ExportChoice, 
       const moving = shades.some((light) => movesInHold(p, i, light.id));
       const count = moving ? length : 1;
       for (let sub = 0; sub < count; sub++) {
-        const lit = litInkLayer(art, i, choice.lights, undefined, moving ? sub / (count - 1) : 0);
+        const lit = litInkLayer(p, i, choice.lights, undefined, moving ? sub / (count - 1) : 0);
         const cel = await writeCel('lit-ink', `${i + 1}-${sub + 1}`, 'line', lit);
         line.exposures!.push({ drawing: cel, length: moving ? 1 : length });
       }

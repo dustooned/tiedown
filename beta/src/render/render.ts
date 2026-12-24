@@ -308,7 +308,8 @@ export function inkLayer(p: Project, di: number, opaque = false): HTMLCanvasElem
   const fillShade = (id: number) => {
     let rgb = matched.get(id);
     if (rgb === undefined) {
-      const base = brushes.get(id);
+      const local = d.paintLooks?.[id];
+      const base = local ? hexRgb(local.color) : brushes.get(id);
       rgb = base === undefined || !Number.isFinite(base) ? -1 :
         (Math.round((base >> 16) * keep) << 16) | (Math.round(((base >> 8) & 255) * keep) << 8) | Math.round((base & 255) * keep);
       matched.set(id, rgb);

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { lineStyleOf, linesRecoloured, type Project } from './project';
+import { App } from '../ui/app';
+import { lineStyleOf, linesRecoloured, newProject, type Project } from './project';
 
 const shot = (extra: Partial<Project>) => ({ drawings: [{ ink: undefined }], inkColors: {}, ...extra }) as unknown as Project;
 
@@ -18,5 +19,16 @@ describe('line style', () => {
   it('treats matching fills as recolouring', () => {
     expect(linesRecoloured(shot({}), 0)).toBe(false);
     expect(linesRecoloured(shot({ lineStyle: { on: true, matchFills: true } }), 0)).toBe(true);
+  });
+  it('undoes a toggle on the current shot after an unfinished strength edit on another shot', () => {
+    const app = new App(), first = newProject('First', 32, 32), second = newProject('Second', 32, 32);
+    first.lineStyle = { on: true, mix: 20 };
+    second.lineStyle = { on: true, mix: 75 };
+    app.load(first);
+    app.setLineStyle({ mix: 40 }, false);
+    app.load(second);
+    app.setLineStyle({ on: false });
+    expect(app.undo()).toBe('Line colour');
+    expect(second.lineStyle).toEqual({ on: true, mix: 75 });
   });
 });

@@ -18,6 +18,7 @@ import {
   type DirectionalEdge, type Drawing, type FillCandidate, type FillReview, type Gradient, type Key, type LightId, type LightTexture, type LineStyle, type PaintLook, type Project, type ReferenceImage, type Seed, type ShadowSettings, type ShadowSuggestion, type Shape, type Swatch,
 } from '../core/project';
 import { canCarryShadow, proposedLightPath, shadowSuggestionApplies, trackedLight, trackedPose, warpShadows } from '../core/shadow-transfer';
+import { despeckle } from '../io/images';
 import { DEFAULT_FILL, fillFrom, isBackground, polygonMask, prepareFill, type FillMap, type FillOptions } from '../fill/fill';
 import { repeatDrawing } from '../fill/repeat';
 import { clearCache, colorLayer, composeFrame, makeCanvas } from '../render/render';
@@ -103,9 +104,12 @@ export class App {
   load(p: Project): void {
     this.stop();
     this.project = p;
+    // Shots imported before the speck cleaner existed still carry paper grain and video noise.
+    if (p.source.kind === 'images') for (const d of p.drawings) if (despeckle(d.line.data, d.line.width, d.line.height)) d.rev++;
     this.maps.clear();
     clearCache();
     this.history.clear();
+    this.lineStyleStart = null;
     this.frame = p.range[0];
     this.swatch = p.swatches[0]?.id ?? 1;
     this.inkPart = 0;
