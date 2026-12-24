@@ -118,14 +118,19 @@ export function fillCoverage(drawing: Drawing, width: number, threshold: number,
   const { paint } = drawing, length = paint.length, queue = new Int32Array(length);
   const ink = inkRegions(drawing, width, queue, threshold), expected = expectedPaint(ink, paint, reference);
   const marks = new Uint16Array(length);
+  /** Foreground paint sitting in space that is open and unpainted on the approved drawing. */
+  const leaked = (i: number) => {
+    const id = ink.labels[i]!, swatch = paint[i]!;
+    return !!id && !!swatch && ink.regions[id]!.background && reference.ink.regions[reference.ink.labels[i]!]!.background &&
+      !reference.paint[i] && reference.foreground.has(swatch) && !reference.background.has(swatch);
+  };
   for (let i = 0; i < length; i++) {
     const id = ink.labels[i]!, swatch = paint[i]!;
     if (!id || !interior(ink.labels, i, id, width)) continue;
     if (!swatch) {
       const colour = expected[id]!;
       if (colour && paintOwner(drawing.paintOwners, i) !== HAND_PAINT) marks[i] = colour;
-    } else if (ink.regions[id]!.background && reference.ink.regions[reference.ink.labels[i]!]!.background &&
-      !reference.paint[i] && reference.foreground.has(swatch) && !reference.background.has(swatch)) marks[i] = LEAK + swatch;
+    } else if (leaked(i)) marks[i] = LEAK + swatch;
   }
 
   const findings: FillCoverage[] = [];
@@ -148,6 +153,24 @@ export function fillCoverage(drawing: Drawing, width: number, threshold: number,
     }
     const minimum = code >= LEAK ? 16 : Math.max(6, Math.min(64, Math.ceil(ink.regions[ink.labels[start]!]!.size * 0.01)));
     if (size < minimum || (findings.length === MAX_PATCHES && size <= findings.at(-1)!.count)) continue;
+    if (code >= LEAK) {
+      // Marks stop one pixel short of the ink. Take in that rim, corners included, so clearing the leak leaves no fringe.
+      const patch = new Set(queue.subarray(0, size)), swatch = code - LEAK;
+      const rim = (i: number) => {
+        if (patch.has(i) || paint[i] !== swatch || !leaked(i) || interior(ink.labels, i, ink.labels[i]!, width)) return;
+        patch.add(i);
+        queue[size++] = i;
+        const x = i % width, y = Math.floor(i / width);
+        x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y);
+      };
+      for (let pass = 0, from = 0; pass < 2; pass++) for (const end = size; from < end; from++) {
+        const i = queue[from]!, x = i % width;
+        if (x > 0) rim(i - 1);
+        if (x < width - 1) rim(i + 1);
+        if (i >= width) rim(i - width);
+        if (i < length - width) rim(i + width);
+      }
+    }
     const spot: PixelSpot = { x: x0, y: y0, width: x1 - x0 + 1, height: y1 - y0 + 1 };
     const pixels = queue.subarray(0, size).sort(), runs: [number, number][] = [];
     for (const i of pixels) {

@@ -76,11 +76,10 @@ describe('ink-boundary fill review', () => {
     const [gap] = check(target, prior);
     expect(gap).toMatchObject({ kind: 'fill-gap', count: 143 });
     const finding = { ...gap!, drawing: 1, exposure: 1, frame: 3, reference: 0 };
-    const other = { ...finding, kind: 'fill-leak' as const };
+    const other = { ...finding, kind: 'fill-leak' as const, swatch: 3 };
     app.pixelScan = { drawings: 2, fillReferences: 1, findings: [finding, other], tracking: [] };
-    expect(app.applyFillPatch(other)).toBe(0);
-    expect(app.applyFillPatch({ ...finding })).toBe(0);
-    expect(app.applyFillPatch(finding)).toBe(143);
+    expect(app.repairFill({ ...finding })).toBe(0);
+    expect(app.repairFill(finding)).toBe(143);
     expect(target.paint).toEqual(clean);
     expect(paintOwner(target.paintOwners, cell(38, 39))).toBe(HAND_PAINT);
     expect(paintOwner(target.paintOwners, erased)).toBe(HAND_PAINT);
@@ -102,6 +101,56 @@ describe('ink-boundary fill review', () => {
     }
     expect(check(target)).toEqual([expect.objectContaining({ kind: 'fill-leak', swatch: 1,
       count: 90, spots: [{ x: 10, y: 35, width: 10, height: 9 }] })]);
+  });
+
+  it('clears a leak up to the ink, keeps the part it came from, and holds through Repeat Fills', () => {
+    const prior = approved(), target = approved();
+    // A break in the face outline lets skin spill left, where it also runs along a stray mark in the open space.
+    for (let y = 30; y <= 48; y++) for (let x = 8; x < 20; x++) target.paint[cell(x, y)] = 1;
+    for (let y = 35; y <= 43; y++) target.line.data[cell(20, y) * 4 + 3] = 0;
+    for (let y = 26; y <= 52; y++) { target.line.data[cell(7, y) * 4 + 3] = 255; target.paint[cell(7, y)] = 0; }
+    const leaked = target.paint.slice(), clean = approved().paint;
+    const p = newProject('Leak repair', width, height);
+    p.source.kind = 'tiedown';
+    p.drawings = [prior, target];
+    p.exposures = [{ drawing: 0, length: 2 }, { drawing: 1, length: 3 }];
+    p.swatches = [1, 4].map((id) => ({ id, name: `Swatch ${id}`, color: '#9fd4c9', grad: null }));
+    p.approved[0] = true;
+    p.seeds[0] = [{ x: 30, y: 60, swatch: 1, area: 2600 }, { x: 55, y: 40, swatch: 4, area: 266 }];
+    const app = new App();
+    app.load(p);
+    const [leak, ...rest] = check(target, prior);
+    expect(rest).toEqual([]);
+    expect(leak).toMatchObject({ kind: 'fill-leak', swatch: 1, count: 12 * 19, spots: [{ x: 8, y: 30, width: 12, height: 19 }] });
+    const finding = { ...leak!, drawing: 1, exposure: 1, frame: 3, reference: 0 };
+    app.pixelScan = { drawings: 2, fillReferences: 1, findings: [finding], tracking: [] };
+    expect(app.repairFill({ ...finding })).toBe(0);
+    expect(app.repairFill(finding)).toBe(12 * 19);
+    expect(target.paint).toEqual(clean);
+    expect(paintOwner(target.paintOwners, cell(19, 39))).toBe(HAND_PAINT);
+    expect(app.pixelScan.findings).toEqual([]);
+    expect(check(target, prior)).toEqual([]);
+    expect(app.undo()).toBe('Clear highlighted Swatch 1 leak');
+    expect(target.paint).toEqual(leaked);
+    expect(app.pixelScan.findings).toEqual([finding]);
+    app.redo();
+    app.carryFills();
+    for (let y = 30; y <= 48; y++) for (let x = 8; x < 20; x++) expect(target.paint[cell(x, y)]).toBe(0);
+  });
+
+  it('will not clear a leak on an approved drawing', () => {
+    const target = approved();
+    for (let y = 35; y <= 43; y++) for (let x = 8; x < 18; x++) target.paint[cell(x, y)] = 1;
+    const p = newProject('Approved', width, height);
+    p.source.kind = 'tiedown';
+    p.drawings = [approved(), target];
+    p.exposures = [{ drawing: 0, length: 1 }, { drawing: 1, length: 1 }];
+    p.approved = { 0: true, 1: true };
+    const app = new App();
+    app.load(p);
+    const finding = { ...check(target)[0]!, drawing: 1, exposure: 1, frame: 2, reference: 0 };
+    app.pixelScan = { drawings: 2, fillReferences: 1, findings: [finding], tracking: [] };
+    expect(app.repairFill(finding)).toBe(0);
   });
 
   it('allows a reference colour that is already used for the background', () => {

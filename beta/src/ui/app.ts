@@ -481,19 +481,24 @@ export class App {
     return false;
   }
 
-  /** Fill only the precise missing pixels from the current scan, preserving hand erasures. */
-  applyFillPatch(finding: FillFinding): number {
+  /**
+   * Repair only the highlighted pixels from the current scan: fill a gap, or clear a leak.
+   * Hand erasures inside a gap are kept, and a cleared leak becomes a hand erasure so Repeat Fills leaves it empty.
+   */
+  repairFill(finding: FillFinding): number {
     const p = this.project, scan = this.pixelScan;
-    if (!p || !scan || finding.kind !== 'fill-gap' || !finding.runs?.length || !scan.findings.includes(finding) ||
+    if (!p || !scan || !finding.runs?.length || !scan.findings.includes(finding) ||
       p.approved[finding.drawing] || !p.approved[finding.reference] || !p.swatches.some((s) => s.id === finding.swatch)) return 0;
-    const d = p.drawings[finding.drawing]!;
+    const d = p.drawings[finding.drawing]!, leak = finding.kind === 'fill-leak';
     const threshold = this.fillOpts.threshold, pixels: number[] = [];
     for (const [start, length] of finding.runs) for (let i = start; i < start + length; i++) {
-      if (d.paint[i] === 0 && d.line.data[i * 4 + 3]! < threshold && paintOwner(d.paintOwners, i) !== HAND_PAINT) pixels.push(i);
+      if (d.line.data[i * 4 + 3]! >= threshold) continue;
+      if (leak ? d.paint[i] === finding.swatch : d.paint[i] === 0 && paintOwner(d.paintOwners, i) !== HAND_PAINT) pixels.push(i);
     }
     if (!pixels.length) return 0;
     const remaining = { ...scan, findings: scan.findings.filter((entry) => entry !== finding) };
-    this.paintPixels(finding.drawing, pixels, finding.swatch, `Fill highlighted ${swatchName(p, finding.swatch)} patch`, {
+    const name = swatchName(p, finding.swatch);
+    this.paintPixels(finding.drawing, pixels, leak ? 0 : finding.swatch, leak ? `Clear highlighted ${name} leak` : `Fill highlighted ${name} patch`, {
       keepScan: true,
       updateReview: (edited) => { this.pixelScan = this.fillOpts.threshold === threshold ? (edited ? remaining : scan) : null; },
     });
