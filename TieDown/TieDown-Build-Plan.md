@@ -1,6 +1,6 @@
 # TieDown build plan
 
-Draft 18, 2026-12-13. Background research: [TieDown-Project-Notes.md](TieDown-Project-Notes.md), [Klaus-Tools-Video-Notes.md](Klaus-Tools-Video-Notes.md) and [Lighting-Reference-Tutorials.md](Lighting-Reference-Tutorials.md). Where they differ, this plan wins.
+Draft 19, 2026-12-23. Background research: [TieDown-Project-Notes.md](TieDown-Project-Notes.md), [Klaus-Tools-Video-Notes.md](Klaus-Tools-Video-Notes.md) and [Lighting-Reference-Tutorials.md](Lighting-Reference-Tutorials.md). Where they differ, this plan wins.
 
 ## What it is
 
@@ -292,7 +292,7 @@ If time runs short, drop step 7, then step 6. If the core itself looks at risk, 
 
 **Whole-project return proof.** From the reopened hand-and-face fixture, reconnecting the original and sending all project layers produced one file that opened through 2Dope’s normal import. The returned layers kept their separate edits, placement in the layer stack, and hold lengths. The original assets and background also matched. Updating a visible layer in an existing return kept it visible.
 
-**Next scene feature.** Preview every edited layer together during playback so students can spot mismatched light and colour where characters overlap before sending the shot back to 2Dope.
+**All edited layers together.** The live scene now plays every edited layer with its own fills, and in Light with its lights, while one layer stays editable. On the synthetic hand-and-face fixture, a shadow drawn on the face showed while the hand was being edited, an erased part of the hand uncovered the painted face, and all nine playback frames matched, including the two before the face enters. It held after save, reload and reconnecting the original. In a rough desktop timing with three 1920 × 1080 layers of 12 drawings, the first pass took about 210 ms per drawing change and later loops about 40 ms, close to one layer alone. A layer that does not fit in memory shows its source artwork, and TieDown names it. That limit and a physical iPad still need a check.
 
 **Additional formats and offline proof.** Desktop Chrome opened SVG, PSD, a two-page PDF, named OpenRaster layers and a numbered 2Dope sequence with its 30 fps manifest. A layered PSD and an OpenRaster frame reopened with named ink and colour. GIF reopened with its timing, a sprite sheet ZIP downloaded, and the production workspace reopened in Chrome with networking disabled.
 
@@ -320,6 +320,8 @@ An ambiguous Repeat Fills flag can now be resolved in Compare by tapping an outl
 
 Check can fill an exact missing-paint patch from the approved swatch. On the full-size student blink it repaired all 144 planted pixels and left the separate leak flagged. Undo restored the gap and its flag, and Redo and save and reopen kept the repair. In the hand-crossing fixture, a simulated phone tap filled 128 pixels around a 16-pixel hand erasure and kept the glove paint.
 
+Check can also clear a marked leak. The marks now reach the ink, so no coloured rim is left behind. In the coverage fixture, clearing the leak kept the face paint and the separate missing-fill flag. Undo and Redo restored both states, and a new scan after save and reopen stayed clear. Repeat Fills left the cleared space empty in a unit test.
+
 - Keep a few test shots with hand-checked mattes, including a head turn, blink, held drawing and hand crossing. Include one picture sequence and one video.
 - After each change, count errors caught, errors missed and false flags.
 - Compare each region with the last approved drawing to catch slow drift. Use the starting drawing as the baseline until a later drawing is approved.
@@ -342,6 +344,7 @@ Send offers a layered PSD or OpenRaster for one frame and sprite sheets for the 
 
 - Standalone browser app (Vite, TypeScript) on GitHub Pages. Work stays on the student's computer.
 - Reuse from `2Dope\beta`: project files, device and memory handling, masks and video. Check each before relying on it.
+- `beta/scripts/build-2dope-scene.mjs` builds the live scene renderer from 2Dope. It was rebuilt on 2026-12-23 from commit `efe6f36`, and the renderer code matched the previous bundle. The script stops if a 2Dope file it bundles has uncommitted edits. Run it again when 2Dope changes how it draws. The vector ink and media code in `beta/src/vendor` still name the older `002ae6d` commit, which is no longer in the repository.
 - Held drawings are stored once. Hand edits are kept apart from automatic results, so re-running never erases them.
 - Fill references: SPA's Photoshop flatting tips, which show a plain bucket fill leaving a pale edge, and their outline, select, grow and fill routine. TieDown does that routine in one click.
 - Lighting references: `Shadow-Study.html`, the two Jesper time-lapses, the LAS demo in "Tools used at Klaus" (Les Films du Poisson Rouge), and four general 2D lighting tutorials (Shadow Studio 2, EbSynth, Moho 14, manual After Effects shading; see [Lighting-Reference-Tutorials.md](Lighting-Reference-Tutorials.md)). SPA's painting time-lapses also check light and dark in grey, and add occlusion and bounce last. Copy the workflow and technique, not any studio's art or screen design.

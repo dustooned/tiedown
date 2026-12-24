@@ -9,6 +9,7 @@ import { gradientAngle, holdProgress, moveCorner, resolvedLightShape, setKey, su
 import { nearestInk } from '../core/snap';
 import { proposedLightPath } from '../core/shadow-transfer';
 import { composeFrame, inkLayer, lineOf, litInkLayer, makeCanvas, partView } from '../render/render';
+import type { SceneLayers } from '../render/scene-layers';
 import { previewTwoDope } from '../render/twodope-preview';
 import type { SceneContext } from '../vendor/2dope-scene.js';
 import { MODE_TOOLS, type App, type Mode, type PixelFinding, type Tool } from './app';
@@ -95,6 +96,7 @@ export class Workspace {
   private sceneInk?: HTMLCanvasElement;
   private sceneArtRevision = 0;
   private sceneContext?: SceneContext;
+  private sceneLayers?: SceneLayers;
   private sceneOwner?: Project;
   private drawingPlacement?: DOMMatrix;
   private sceneWasVisible = false;
@@ -351,10 +353,12 @@ export class Workspace {
     if (this.sceneOwner === this.app.project && this.canViewReference() && !this.app.view.partView) return this.sceneContext;
   }
 
-  setSceneContext(context?: SceneContext): void {
+  setSceneContext(context?: SceneContext, layers?: SceneLayers): void {
     if (this.sceneContext === context) return;
     this.sceneContext?.dispose();
+    this.sceneLayers?.dispose();
     this.sceneContext = context;
+    this.sceneLayers = layers;
     this.sceneOwner = context ? this.app.project ?? undefined : undefined;
     this.app.sceneContextOn = !!context;
     this.drawingPlacement = undefined;
@@ -496,7 +500,9 @@ export class Workspace {
     if (context && this.sceneInk) {
       const frame = p.source.twoDope!.firstFrame + app.frame - 1;
       const limit = app.device.profile === 'lite' ? 960 : 1440;
-      const scene = context.draw(frame, this.sceneInk, this.sceneFill, this.sceneArtRevision, limit, app.playing);
+      const others = this.sceneLayers?.at(frame, app.mode === 'light' && !app.view.unlit);
+      const art = new Map(others?.art).set(p.source.twoDope!.layerId, { line: this.sceneInk, fill: this.sceneFill });
+      const scene = context.draw(frame, art, `${this.sceneArtRevision}/${others?.key ?? ''}`, limit, app.playing);
       x.imageSmoothingEnabled = true;
       x.drawImage(scene.canvas, 0, 0, page.width, page.height);
       const matrix = new DOMMatrix(context.placement(frame));

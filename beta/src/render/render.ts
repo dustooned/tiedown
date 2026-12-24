@@ -53,10 +53,11 @@ function soften(c: HTMLCanvasElement, px: number): void {
 // ---- caches: a drawing's colour and part masks are rebuilt only when its paint or the swatches change
 
 interface PaintLayer { canvas: HTMLCanvasElement; pigment?: HTMLCanvasElement }
-const paintCache = new Map<string, PaintLayer>();
-const maskCache = new Map<string, HTMLCanvasElement>();
-let swatchSig = '';
-let cacheDrawings: Drawing[] | undefined;
+interface ShotCache { sig: string; paint: Map<string, PaintLayer>; masks: Map<string, HTMLCanvasElement> }
+/** One cache per open shot, so drawing another character in the live scene leaves the working layer's alone. */
+let shotCaches = new WeakMap<Drawing[], ShotCache>();
+let paintCache = new Map<string, PaintLayer>();
+let maskCache = new Map<string, HTMLCanvasElement>();
 const distanceCache = new WeakMap<Drawing, { rev: number; distance: Uint8Array }>();
 const textureCache = new WeakMap<ImageData, HTMLCanvasElement>();
 type LightTarget = 'paint' | 'ink';
@@ -64,15 +65,13 @@ const connectedMasks = new Map<LightTarget, {
   drawing: Drawing; rev: number; anchor: number; part: number; canvas: HTMLCanvasElement;
   bounds?: [number, number, number, number];
 }>();
-export function clearCache(): void { paintCache.clear(); maskCache.clear(); cacheDrawings = undefined; connectedMasks.clear(); }
+export function clearCache(): void { shotCaches = new WeakMap(); paintCache.clear(); maskCache.clear(); connectedMasks.clear(); }
 function useCache(p: Project): void {
   const sig = p.swatches.map((s) => `${s.id}:${s.sourceRgb}:${s.color}:${s.grad ? s.grad.kind + s.grad.color2 + s.grad.angle : ''}`).join('|');
-  if (cacheDrawings !== p.drawings || sig !== swatchSig) {
-    paintCache.clear();
-    maskCache.clear();
-    cacheDrawings = p.drawings;
-    swatchSig = sig;
-  }
+  let cache = shotCaches.get(p.drawings);
+  if (cache?.sig !== sig) shotCaches.set(p.drawings, cache = { sig, paint: new Map(), masks: new Map() });
+  paintCache = cache.paint;
+  maskCache = cache.masks;
 }
 
 function bbox(paint: Uint8Array, w: number, h: number, id: number): [number, number, number, number] | null {

@@ -11,6 +11,7 @@ import { entryBytes, LIMITS, listZip } from './io/zipread';
 import { openVideo, videoImportSize } from './io/video';
 import { isOpaque, removeWhite } from './io/images';
 import { composeFrame, makeCanvas } from './render/render';
+import { layerBytes, SceneLayers, type SceneLayer } from './render/scene-layers';
 import { sampleProject } from './sample';
 import { App } from './ui/app';
 import { ask, busy } from './ui/dialog';
@@ -211,24 +212,40 @@ async function moveProject(id: string, destination?: string): Promise<void> {
 
 async function showSceneContext(file?: File): Promise<void> {
   const p = app.project, origin = p?.source.twoDope;
-  if (!origin?.archiveKey) return;
+  if (!p || !origin?.archiveKey) return;
   const progress = busy('Opening live scene');
   try {
     const found = file && await inspect([file]);
     const source = found ? (found.kind === '2dope' ? found.file : undefined) : sourceArchive;
     if (source?.archiveKey !== origin.archiveKey) throw new Error('Choose the original 2Dope file for this shot.');
     const { openTwoDopeScene } = await import('./vendor/2dope-scene.js');
+    const { layers, skipped, room } = await openSceneLayers(p.layerDrafts ?? [], origin.archiveKey, progress.set);
     if (app.project !== p) return;
-    const context = openTwoDopeScene(JSON.stringify(source.file), origin.layerId, async (key) => {
+    const context = openTwoDopeScene(JSON.stringify(source.file), origin.layerId, layers.map((layer) => layer.id), async (key) => {
       const entry = source.entries.get(key);
       return entry ? entryBytes(entry) : null;
     }, (app.device.profile === 'lite' ? 96 : 240) * 1024 * 1024, () => ws.refreshSceneContext(), (message) => toast(message));
     sourceArchive = source;
-    ws.setSceneContext(context);
+    ws.setSceneContext(context, new SceneLayers(layers, room));
+    if (skipped.length) toast(`${skipped.join(', ')} ${skipped.length === 1 ? 'shows its' : 'show their'} original 2Dope artwork here. This shot is too large to preview every edit at once on this device.`, 6500);
   } catch (error) {
     app.emit('panel');
     throw error;
   } finally { progress.close(); }
+}
+
+/** Open the other edited layers for the live scene, within what this device can hold. The saved layers are only read. */
+async function openSceneLayers(drafts: readonly LayerDraft[], archiveKey: string, progress: (done: number, all: number) => void) {
+  const layers: SceneLayer[] = [], skipped: string[] = [];
+  let room = (app.device.profile === 'lite' ? 192 : 768) * 1024 * 1024;
+  for (const [i, draft] of drafts.entries()) {
+    progress(i, drafts.length);
+    const project = await openLayerDraft(draft, archiveKey), bytes = layerBytes(project);
+    if (bytes > room) { skipped.push(draft.name); continue; }
+    room -= bytes;
+    layers.push({ id: draft.id, name: draft.name, project });
+  }
+  return { layers, skipped, room };
 }
 
 async function projectAction(action: () => Promise<void>): Promise<void> {

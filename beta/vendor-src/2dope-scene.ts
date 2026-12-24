@@ -9,28 +9,34 @@ import { domPlaneOps } from '@2dope/view/planeops';
 import { releaseVideos, setVideoHooks } from '@2dope/view/videoframes';
 
 type ReadAsset = (key: string) => Promise<Uint8Array | null>;
+interface SceneArt { line: HTMLCanvasElement; fill: HTMLCanvasElement }
 
-/** A read-only native composition. The editor supplies just its current working drawing. */
-export function openTwoDopeScene(json: string, layerId: string, read: ReadAsset, budget: number,
+/** A read-only native composition. The editor supplies artwork for the working layer and any other edited layers. */
+export function openTwoDopeScene(json: string, layerId: string, otherIds: readonly string[], read: ReadAsset, budget: number,
   invalidate: () => void, warn: (message: string) => void) {
   const { project } = loadProjectFile(parseProjectFile(json));
   const comp = project.comp, original = comp.layers.find((layer) => layer.id === layerId);
   if (original?.kind !== 'drawings' || !original.exposures.length) throw new Error('The editable layer is missing from the scene.');
-  let id = 'tiedown-scene-edit';
-  while (project.drawings.has(id)) id += '-';
-  const editable = project.adopt(id, 0, [], null, { rev: 0, line: null, fill: null });
-  editable.parked = null;
-  // Some source layers share a cel. Give the editable layer a private ID so its replacement
+  // The artwork for each edited layer, by its private drawing ID.
+  const edited = new Map<string, string>();
+  // Some source layers share a cel. Give each edited layer a private ID so its replacement
   // never changes the same source cel used in another character, mask, or precomp.
-  const replacement = { ...original, visible: true, tweenVectors: false,
-    effects: original.effects?.filter((effect) => !temporalEffect(effect.type)),
-    exposures: original.exposures.map((exposure) => ({ ...exposure, drawing: editable.id })) };
-  const scene = { ...comp, layers: comp.layers.map((layer) => layer === original ? replacement : layer) };
+  const replace = (layer: typeof original) => {
+    let id = 'tiedown-scene-edit';
+    while (project.drawings.has(id)) id += '-';
+    project.adopt(id, 0, [], null, { rev: 0, line: null, fill: null }).parked = null;
+    edited.set(id, layer.id);
+    return { ...layer, tweenVectors: false, effects: layer.effects?.filter((effect) => !temporalEffect(effect.type)),
+      exposures: layer.exposures.map((exposure) => ({ ...exposure, drawing: id })) };
+  };
+  const replacement = { ...replace(original), visible: true };
+  const scene = { ...comp, layers: comp.layers.map((layer) => layer === original ? replacement :
+    layer.kind === 'drawings' && otherIds.includes(layer.id) ? replace(layer) : layer) };
   project.comps.set(project.main, scene);
 
   let closed = false, revision = 0, queuedAt = -1, queuedAhead = false, loadedKey = '', warned = false;
   const changed = () => { if (!closed) { revision++; invalidate(); } };
-  const releaseDrawing = (drawing: typeof editable) => {
+  const releaseDrawing = (drawing: { line: HTMLCanvasElement; fill: HTMLCanvasElement | null }) => {
     drawing.line.width = drawing.line.height = 0;
     if (drawing.fill) drawing.fill.width = drawing.fill.height = 0;
     drawing.fill = null;
@@ -52,7 +58,7 @@ export function openTwoDopeScene(json: string, layerId: string, read: ReadAsset,
     placement(frame: number) {
       return mul(viewMatrix(scene, frame, project.comps), worldMatrix(scene, replacement, frame));
     },
-    draw(frame: number, line: HTMLCanvasElement, fill: HTMLCanvasElement, artRevision: number, limit: number, lookAhead: boolean) {
+    draw(frame: number, art: ReadonlyMap<string, SceneArt>, artKey: string, limit: number, lookAhead: boolean) {
       const now = frameContent(project.comps, scene, frame);
       const loading = [...now.drawings].some((id) => project.drawings.get(id)?.parked);
       if (queuedAt !== frame || queuedAhead !== lookAhead) {
@@ -63,20 +69,20 @@ export function openTwoDopeScene(json: string, layerId: string, read: ReadAsset,
         }
         residency.use([...ids].flatMap((id) => {
           const drawing = project.drawings.get(id);
-          return drawing && drawing !== editable ? [drawing] : [];
+          return drawing && !edited.has(id) ? [drawing] : [];
         }));
         queuedAt = frame;
         queuedAhead = lookAhead;
       }
       const scale = Math.min(1, limit / Math.max(scene.width, scene.height));
       const w = Math.max(1, Math.round(scene.width * scale)), h = Math.max(1, Math.round(scene.height * scale));
-      const key = `${now.key}|${artRevision}:${revision}:${w}:${h}`;
+      const key = `${now.key}|${artKey}:${revision}:${w}:${h}`;
       if (key !== loadedKey) {
         if (scratch.width !== w || scratch.height !== h) { scratch.width = w; scratch.height = h; }
         const ctx = scratch.getContext('2d')!;
         ctx.resetTransform(); ctx.clearRect(0, 0, w, h);
         ctx.setTransform(w / scene.width, 0, 0, h / scene.height, 0, 0);
-        drawComp(ctx, project, scene, frame, { source: (drawing) => drawing.id === editable.id ? { line, fill } : null });
+        drawComp(ctx, project, scene, frame, { source: (drawing) => art.get(edited.get(drawing.id) ?? '') ?? null });
         loadedKey = key;
       }
       return { canvas: scratch, loading };
